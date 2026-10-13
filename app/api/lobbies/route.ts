@@ -5,6 +5,7 @@ import {
   AppError,
   createLobby,
   enforcePhaseDeadline,
+  expireStaleLobbies,
   getActiveLobbyForPlayer,
   getLobbyById,
   joinLobby,
@@ -52,6 +53,9 @@ export async function GET(request: NextRequest) {
   try {
     const playerId = await requirePlayerId(request);
     await touchPresence(playerId);
+    // There is no cron in this project, so room cleanup rides on lobby reads.
+    // Throttled inside the repository: most calls are a no-op.
+    await expireStaleLobbies();
 
     const params = request.nextUrl.searchParams;
     const lobbyId = params.get("id");

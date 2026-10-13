@@ -101,6 +101,13 @@ const LOBBY = {
   investigation: null,
   events: [],
   winner: null,
+  phaseStartedAt: null,
+  phaseSeconds: 0,
+  phaseEndsAt: null,
+  roomExpiresIn: 540,
+  ratingDelta: null,
+  ratingAfter: null,
+  sideWinRates: { mafia: 34, town: 66 },
 };
 
 const browser = await puppeteer.launch({ executablePath: CHROME, headless: true, args: ["--no-sandbox", "--disable-dev-shm-usage"] });
@@ -189,6 +196,7 @@ const state = await page.evaluate(() => ({
   emptySeats: document.querySelectorAll(".seat-card.is-empty").length,
   copyButton: Boolean(document.querySelector(".copy-code-button")),
   shareButton: Boolean(document.querySelector(".ghost-button")),
+  expiry: document.querySelector(".room-expiry")?.textContent?.trim() ?? "",
   scrollWidth: document.documentElement.scrollWidth,
   innerWidth: window.innerWidth,
 }));
@@ -204,6 +212,12 @@ check("a share control is present", state.shareButton);
 check("seats are listed", state.seatCards === 2, `${state.seatCards} seated`);
 check("empty seats are shown", state.emptySeats > 0, `${state.emptySeats}`);
 check("no horizontal overflow", state.scrollWidth <= state.innerWidth + 1, `${state.scrollWidth}/${state.innerWidth}`);
+// an abandoned room used to look identical to a live one
+check(
+  "the room says when it closes itself",
+  state.expiry.includes("close"),
+  state.expiry,
+);
 
 // leaving returns to the home screen
 await page.evaluate(() => {

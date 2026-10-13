@@ -88,6 +88,22 @@ export type LobbyView = LobbySummary & {
   winner: GameWinner | null;
   /** unchanged responses let the client skip re-rendering */
   version: number;
+  /**
+   * Phase clock. The client renders a live countdown from these instead of
+   * guessing — `RULES.nightSeconds`/`daySeconds` were previously enforced on
+   * the server but invisible to the player, which made a phase feel like it
+   * hung with no explanation.
+   */
+  phaseStartedAt: string | null;
+  phaseSeconds: number;
+  phaseEndsAt: string | null;
+  /** seconds until this waiting room closes itself if nobody starts */
+  roomExpiresIn: number;
+  /** filled in once the match is over: the viewer's own rating move */
+  ratingDelta: number | null;
+  ratingAfter: number | null;
+  /** side win rates used by the rating model, so the UI can explain the maths */
+  sideWinRates: { mafia: number; town: number } | null;
 };
 
 export type PlayerProfile = PublicPlayer & {
@@ -115,6 +131,12 @@ export type PlayerStats = {
   survivalRate: number;
   rank: number | null;
   rankDelta?: number | null;
+  /** observed win rate per side — the `expected` value the rating model uses */
+  sideWinRates: { mafia: number; town: number } | null;
+  /** false while the sample is too small to rank (see `mc_ranked_min_games`) */
+  ranked: boolean;
+  rankedMinGames: number;
+  gamesUntilRanked: number;
 };
 
 export type MatchHistoryEntry = {
@@ -151,6 +173,11 @@ export type LeaderboardView = {
   page: number;
   pageSize: number;
   me: LeaderboardRow | null;
+  /** the viewer's own standing, so a provisional player is told why */
+  viewerRanked: boolean;
+  viewerGamesPlayed: number;
+  viewerRating: number;
+  rankedMinGames: number;
 };
 
 /** Authoritative, server-only game document persisted in `lobbies.state`. */

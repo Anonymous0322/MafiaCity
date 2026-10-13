@@ -386,7 +386,107 @@ if (resolved) {
   })(), JSON.stringify({ played: profile.stats.gamesPlayed, won: profile.stats.gamesWon, lost: profile.stats.gamesLost }));
   check("a rating was awarded for the finished match", Number.isFinite(profile?.stats?.rating) && profile.stats.rating !== 1000, `rating=${profile?.stats?.rating}`);
   check("match history records the result", Array.isArray(profile?.history) && profile.history.length === 1, `${profile?.history?.length} entry/entries`);
-  check("the host now has a rank", typeof profile?.stats?.rank === "number" && profile.stats.rank > 0, `rank=${profile?.stats?.rank}`);
+
+  // one match must not visibly move the rating — this was the "1/1 · 100%
+  // at 1024" complaint, and the old model awarded a flat +24 per win
+  const delta = Math.abs(profile.history[0].ratingDelta ?? 0);
+  check("one match moves the rating by a modest amount", delta > 0 && delta <= 24, `|delta|=${delta}`);
+  check(
+    "one win can never move the rating by more than 2%",
+    Math.abs(profile.stats.rating - 1000) <= 1000 * 0.02,
+    `rating=${profile.stats.rating}`,
+  );
+
+  // a single game is deliberately not enough to be ranked
+  check(
+    "a player with one match is still unranked",
+    profile.stats.ranked === false && (profile.stats.rank === null || profile.stats.rank === 0),
+    `ranked=${profile.stats.ranked} rank=${profile.stats.rank}`,
+  );
+  check(
+    "the leaderboard requires the minimum number of matches",
+    typeof profile.stats.rankedMinGames === "number" && profile.stats.rankedMinGames >= 5,
+    `min=${profile.stats.rankedMinGames}`,
+  );
+  check(
+    "survival is recorded from the live seats, not a default",
+    typeof profile.stats.survived === "number" && profile.stats.survived <= profile.stats.gamesPlayed,
+    `survived=${profile.stats.survived}/${profile.stats.gamesPlayed}`,
+  );
+  check(
+    "the stats page can explain the rating model",
+    profile.stats.sideWinRates !== null &&
+      profile.stats.sideWinRates.mafia >= 25 &&
+      profile.stats.sideWinRates.mafia <= 75,
+    JSON.stringify(profile.stats.sideWinRates),
+  );
+}
+
+/* ------------------------------------------------- lobby lifecycle sweep -- */
+
+/**
+ * The reported bug: create a room, close Telegram, and the room stayed open with
+ * nobody in it — and the owner was then locked out of making a new one. The
+ * sweep is throttled inside the server, so this drives the database function
+ * directly to prove the rule itself.
+ */
+if (env.SUPABASE_URL && env.SUPABASE_SERVICE_ROLE_KEY) {
+  const { createClient } = await import("@supabase/supabase-js");
+  const { WebSocket } = await import("ws");
+  const admin = createClient(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, {
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+    realtime: { transport: WebSocket },
+  });
+
+  const stale = await admin
+    .from("mc_lobbies")
+    .insert({
+      code: `SMK-${String(Date.now() % 1000000).padStart(6, "0")}`,
+      name: "probe abandoned room",
+      mode: "PUBLIC",
+      host_id: players[0].id,
+      max_players: 8,
+      status: "waiting",
+      phase: "waiting",
+      // created two hours ago, so it is well past the room lifetime
+      created_at: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
+    })
+    .select()
+    .single();
+  cleanup.lobbies.add(stale.data.id);
+  // nobody has been seen for hours, so this also fails the idle rule
+  await admin
+    .from("mc_players")
+    .update({ last_seen_at: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString() })
+    .eq("id", players[0].id);
+
+  await admin.rpc("mc_expire_lobbies");
+
+  const swept = await admin.from("mc_lobbies").select("status").eq("id", stale.data.id).maybeSingle();
+  check(
+    "an abandoned room is closed by the sweep",
+    swept.data?.status === "cancelled",
+    `status=${swept.data?.status}`,
+  );
+
+  const stillSeated = await admin
+    .from("mc_lobby_members")
+    .select("lobby_id, l.id(status)")
+    .eq("player_id", players[0].id)
+    .is("left_at", null);
+  const blocking = (stillSeated.data ?? []).filter((row) => ["waiting", "starting", "playing"].includes(row.status));
+  check(
+    "a closed room no longer blocks its owner from starting a new one",
+    blocking.length === 0,
+    `${blocking.length} room(s) still blocking`,
+  );
+
+  await admin
+    .from("mc_players")
+    .update({ last_seen_at: new Date().toISOString() })
+    .eq("id", players[0].id);
+} else {
+  console.log("[gameplay] skipping the lobby sweep checks (no service-role credentials)");
 }
 
 const leaveResponse = await call(players[1], { action: "leave", lobbyId });

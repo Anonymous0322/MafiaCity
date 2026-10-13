@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { Activity, Medal, RefreshCw, Skull, Sparkles, Swords, TrendingUp, Trophy } from "lucide-react";
+import { Activity, Info, Medal, RefreshCw, Skull, Sparkles, Swords, TrendingUp, Trophy } from "lucide-react";
 import { useApp } from "@/app/providers";
 import {
   Avatar,
@@ -114,7 +114,18 @@ function ProfileContent({ data }: { data: ProfilePayload; onCheer: () => void })
             <TrendingUp size={12} /> {Math.round(stats.peakRating)}
           </span>
         </div>
+        {!stats.ranked && stats.gamesPlayed > 0 ? (
+          <p className="provisional-note">
+            <Info size={13} />
+            <span>
+              <strong>{t.provisional}</strong> —{" "}
+              {interpolate(t.provisionalHint, { n: stats.gamesUntilRanked })}
+            </span>
+          </p>
+        ) : null}
       </section>
+
+      <RatingExplainer stats={stats} />
 
       {stats.gamesPlayed === 0 ? (
         <EmptyState
@@ -198,6 +209,42 @@ function ProfileContent({ data }: { data: ProfilePayload; onCheer: () => void })
   );
 }
 
+/**
+ * The old model gave +24 for any win, so a single game moved the rating far and
+ * nobody could tell why. This states the arithmetic instead of hiding it: a win
+ * is worth more for the side that rarely wins.
+ */
+function RatingExplainer({ stats }: { stats: PlayerStats }) {
+  const { t } = useApp();
+  const K = 16;
+  const mafiaRate = stats.sideWinRates?.mafia ?? 35;
+  const townRate = stats.sideWinRates?.town ?? 65;
+  const mafiaWin = Math.max(1, Math.round((1 - mafiaRate / 100) * K));
+  const townWin = Math.max(1, Math.round((1 - townRate / 100) * K));
+
+  return (
+    <section className="card rating-explainer">
+      <h4>{t.ratingExplainer}</h4>
+      <p>{interpolate(t.ratingExplainerBody, { min: stats.rankedMinGames })}</p>
+      <div className="worth-grid">
+        <div className="worth worth-mafia">
+          <Skull size={14} />
+          <span>{t.asMafiaWorth}</span>
+          <strong>+{mafiaWin}</strong>
+        </div>
+        <div className="worth worth-town">
+          <Sparkles size={14} />
+          <span>{t.asTownWorth}</span>
+          <strong>+{townWin}</strong>
+        </div>
+      </div>
+      <small className="muted-copy">
+        {t.observedWinRate}: mafiya {mafiaRate}% · shahar {townRate}%
+      </small>
+    </section>
+  );
+}
+
 function StatTile({
   icon,
   label,
@@ -220,7 +267,8 @@ function StatTile({
 
 function HistoryRow({ entry, language }: { entry: MatchHistoryEntry; language: "uz" | "ru" | "en" }) {
   const { t } = useApp();
-  const positive = entry.ratingDelta > 0;
+  const delta = Math.round(entry.ratingDelta * 100) / 100;
+  const positive = delta > 0;
   return (
     <article className={`history-row${entry.won ? " is-win" : " is-loss"}`}>
       <span className={`history-badge role-${entry.role}`}>{roleLabel(entry.role, t)}</span>
@@ -231,9 +279,9 @@ function HistoryRow({ entry, language }: { entry: MatchHistoryEntry; language: "
           {interpolate(t.playersCount, { n: entry.playerCount })}
         </span>
       </div>
-      <span className={`history-delta ${positive ? "is-up" : "is-down"}`}>
+      <span className={`history-delta ${delta === 0 ? "is-flat" : positive ? "is-up" : "is-down"}`}>
         {positive ? "+" : ""}
-        {entry.ratingDelta}
+        {delta}
       </span>
       <time className="history-date" dateTime={entry.playedAt} suppressHydrationWarning>
         {new Date(entry.playedAt).toLocaleDateString(language, {

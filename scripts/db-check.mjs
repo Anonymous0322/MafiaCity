@@ -137,11 +137,13 @@ if (insert.status === 201 && Array.isArray(insert.body) && insert.body[0]?.id) {
 }
 
 // 3. SELECT -------------------------------------------------------------------
+// the display_name trigger (0003) recomputes the label from the first/last name,
+// so the stored value is the nickname rather than the handle we sent
 const read = await rest(`mc_players?id=eq.${createdId}&select=id,display_name,rating`);
-if (read.status === 200 && read.body?.[0]?.display_name === `dbcheck_${stamp}`) {
-  record("read: SELECT player by id", true, `rating=${read.body[0].rating}`);
+if (read.status === 200 && read.body?.[0]?.display_name === "DB Check") {
+  record("read: SELECT player by id", true, `display_name="${read.body[0].display_name}" rating=${read.body[0].rating}`);
 } else {
-  record("read: SELECT player by id", false, `HTTP ${read.status}`);
+  record("read: SELECT player by id", false, `HTTP ${read.status} display_name=${read.body?.[0]?.display_name}`);
 }
 
 // 4. UPDATE -------------------------------------------------------------------
@@ -210,6 +212,119 @@ if (lobbyInsert.status === 201 && lobbyInsert.body?.[0]?.id) {
   await rest(`mc_lobbies?id=eq.${lobbyId}`, { method: "DELETE" });
 } else {
   record("write: INSERT lobby", false, `HTTP ${lobbyInsert.status} ${JSON.stringify(lobbyInsert.body)}`);
+}
+
+/* ------------------------------------------------------- 5b. rating & survival */
+
+// PostgREST wraps a table-returning function in an array but returns a scalar
+// function's value bare, so unwrap defensively before asserting on it.
+const scalar = (body) => (Array.isArray(body) ? body[0] : body);
+
+// The rating arithmetic is asserted as a mirror in tests/statistics.test.ts, but
+// the parts that only exist in SQL — the side-aware `expected`, the survival
+// flag and the idempotency guard — have to be proven against the live function.
+const ratingLobby = await rest("mc_lobbies", {
+  method: "POST",
+  headers: { Prefer: "return=representation" },
+  body: JSON.stringify({
+    code: `RAT-${stamp.toString().slice(-6)}`,
+    name: "db-check rating",
+    mode: "PRIVATE",
+    status: "playing",
+    phase: "day",
+    round_number: 2,
+    host_id: createdId,
+    max_players: 8,
+    state: {},
+  }),
+});
+
+if (ratingLobby.status === 201 && ratingLobby.body?.[0]?.id) {
+  const rlId = ratingLobby.body[0].id;
+  await rest("mc_lobby_members", {
+    method: "POST",
+    headers: { Prefer: "return=minimal" },
+    body: JSON.stringify({ lobby_id: rlId, player_id: createdId, seat: 1, is_alive: false }),
+  });
+  const game = await rest("mc_games", {
+    method: "POST",
+    headers: { Prefer: "return=representation" },
+    body: JSON.stringify({ lobby_id: rlId, status: "active", player_count: 5 }),
+  });
+  const gameId = game.body?.[0]?.id;
+  if (gameId) {
+    await rest("mc_game_players", {
+      method: "POST",
+      headers: { Prefer: "return=minimal" },
+      body: JSON.stringify({ game_id: gameId, player_id: createdId, role: "citizen" }),
+    });
+
+    const rates = await rest("rpc/mc_side_win_rates", {
+      method: "POST",
+      headers: { Prefer: "return=representation" },
+      body: "{}",
+    });
+    const townRate = Number(rates.body?.[0]?.town_rate ?? 0.65);
+    const expectedDelta = Math.round((1 - townRate) * 24 * 100) / 100;
+
+    const finished = await rest("rpc/finish_game", {
+      method: "POST",
+      headers: { Prefer: "return=representation" },
+      body: JSON.stringify({ p_game_id: gameId, p_winner: "town", p_rounds: 2 }),
+    });
+    const played = scalar(finished.body)?.rating_changes?.[0];
+    record(
+      "rating: a win is scored against the side's own win rate",
+      finished.status === 200 && Math.abs(Number(played?.delta) - expectedDelta) < 0.02,
+      `delta=${played?.delta} expected≈${expectedDelta} (town wins ${Math.round(townRate * 100)}%)`,
+    );
+    record(
+      "rating: one game cannot move the score far",
+      Math.abs(Number(played?.delta)) <= 24,
+      `|delta|=${Math.abs(Number(played?.delta))}`,
+    );
+
+    const outcome = await rest(
+      `mc_game_players?game_id=eq.${gameId}&player_id=eq.${createdId}&select=won,survived`,
+    );
+    record(
+      "survival: taken from the live seat, not the column default",
+      outcome.body?.[0]?.survived === false,
+      `survived=${outcome.body?.[0]?.survived} (the seat was marked dead)`,
+    );
+
+    const stats = await rest(`mc_players?id=eq.${createdId}&select=games_played,games_won,rating`);
+    record(
+      "rating: counters moved exactly once",
+      stats.body?.[0]?.games_played === 1 && stats.body?.[0]?.games_won === 1,
+      `played=${stats.body?.[0]?.games_played} won=${stats.body?.[0]?.games_won}`,
+    );
+
+    const again = await rest("rpc/finish_game", {
+      method: "POST",
+      headers: { Prefer: "return=representation" },
+      body: JSON.stringify({ p_game_id: gameId, p_winner: "town", p_rounds: 2 }),
+    });
+    record(
+      "rating: finishing twice is a no-op",
+      scalar(again.body)?.already_finished === true,
+      JSON.stringify(scalar(again.body)),
+    );
+
+    const rank = await rest("rpc/leaderboard_rank", {
+      method: "POST",
+      headers: { Prefer: "return=representation" },
+      body: JSON.stringify({ p_player_id: createdId }),
+    });
+    record(
+      "leaderboard: a single match is not enough to be ranked",
+      Number(scalar(rank.body)) === 0,
+      `rank=${scalar(rank.body)}`,
+    );
+  }
+
+  await rest(`mc_games?lobby_id=eq.${rlId}`, { method: "DELETE" });
+  await rest(`mc_lobbies?id=eq.${rlId}`, { method: "DELETE" });
 }
 
 // 6. DELETE -------------------------------------------------------------------

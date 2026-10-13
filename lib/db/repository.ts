@@ -383,7 +383,20 @@ export async function createLobby(input: {
       })
       .select()
       .single();
-    if (!error) return data as LobbyRow;
+    if (!error) {
+      const lobby = data as LobbyRow;
+      // `join_lobby` leaves `is_host` at its default, so the seat column used to
+      // disagree with `lobbies.host_id` until the first host transfer.
+      await db()
+        .from("mc_lobby_members")
+        .update({ is_host: true })
+        .eq("lobby_id", lobby.id)
+        .eq("player_id", input.hostId)
+        .then(({ error: hostError }) => {
+          if (hostError) throw translatePgError(hostError);
+        });
+      return lobby;
+    }
     if (error.code === "23505" && attempt < 4) continue;
     throw translatePgError(error);
   }
@@ -447,6 +460,69 @@ export async function startLobbyGame(lobbyRef: string, playerId: string): Promis
 /* -------------------------------------------------------------------------- */
 /* Members & game state                                                       */
 /* -------------------------------------------------------------------------- */
+
+/** Mirrors `mc_lobby_lifetime_seconds()` in 0005_lobby_expiry.sql. */
+const ROOM_LIFETIME_MS = 10 * 60 * 1000;
+
+/**
+ * Closes lobbies nobody is playing in.
+ *
+ * There is no cron in this project, so lobby reads drive the sweep. The work is
+ * throttled per process because every client polls; the database function does
+ * the actual matching in one statement.
+ */
+let lastSweepAt = 0;
+const SWEEP_INTERVAL_MS = 30_000;
+
+export async function expireStaleLobbies(force = false): Promise<void> {
+  if (!force && Date.now() - lastSweepAt < SWEEP_INTERVAL_MS) return;
+  lastSweepAt = Date.now();
+  try {
+    const { error } = await db().rpc("mc_expire_lobbies");
+    if (error) throw translatePgError(error);
+  } catch {
+    // a sweep failure must never break the request that triggered it
+  }
+}
+
+/** The viewer's own rating move for a finished match. */
+async function getGamePlayerOutcome(
+  gameId: string,
+  playerId: string,
+): Promise<{ rating_delta: number; rating_after: number } | null> {
+  const { data, error } = await db()
+    .from("mc_game_players")
+    .select("rating_delta, rating_after")
+    .eq("game_id", gameId)
+    .eq("player_id", playerId)
+    .maybeSingle();
+  if (error) throw translatePgError(error);
+  if (!data) return null;
+  return {
+    rating_delta: toNumber(data.rating_delta),
+    rating_after: toNumber(data.rating_after ?? 0),
+  };
+}
+
+/** Cached for a minute: used on every projection and only changes slowly. */
+let sideWinRateCache: { at: number; rates: { mafia: number; town: number } } | null = null;
+const SIDE_RATE_TTL_MS = 60_000;
+
+async function getSideWinRates(): Promise<{ mafia: number; town: number } | null> {
+  if (sideWinRateCache && Date.now() - sideWinRateCache.at < SIDE_RATE_TTL_MS) {
+    return sideWinRateCache.rates;
+  }
+  const { data, error } = await db().rpc("mc_side_win_rates");
+  if (error) throw translatePgError(error);
+  const row = (data ?? null) as { mafia_rate?: number; town_rate?: number } | null;
+  if (!row) return null;
+  const rates = {
+    mafia: Math.round(toNumber(row.mafia_rate, 0.35) * 1000) / 10,
+    town: Math.round(toNumber(row.town_rate, 0.65) * 1000) / 10,
+  };
+  sideWinRateCache = { at: Date.now(), rates };
+  return rates;
+}
 
 export async function getMembers(lobbyId: string): Promise<MemberRow[]> {
   const { data, error } = await db()
@@ -684,6 +760,29 @@ export async function presentLobby(lobby: LobbyRow, viewerId: string): Promise<L
 
   const enoughPlayers = seats.length >= MIN_PLAYERS;
 
+  // ---- phase clock ---------------------------------------------------------
+  const phaseStartedAt = state.phaseStartedAt ?? null;
+  const phaseSeconds =
+    lobby.phase === "night" ? RULES.nightSeconds : lobby.phase === "day" ? RULES.daySeconds : 0;
+  const phaseEndsAt = phaseStartedAt
+    ? new Date(new Date(phaseStartedAt).getTime() + phaseSeconds * 1000).toISOString()
+    : null;
+
+  // a waiting room closes itself once it has waited out its welcome
+  const roomExpiresIn =
+    lobby.status === "waiting" || lobby.status === "starting"
+      ? Math.max(0, Math.round((new Date(lobby.created_at).getTime() + ROOM_LIFETIME_MS - Date.now()) / 1000))
+      : 0;
+
+  // ---- end-of-match rating ------------------------------------------------
+  let ratingDelta: number | null = null;
+  let ratingAfter: number | null = null;
+  if (gameId && (lobby.status === "completed" || lobby.status === "cancelled")) {
+    const row = await getGamePlayerOutcome(gameId, viewerId);
+    ratingDelta = row?.rating_delta ?? null;
+    ratingAfter = row?.rating_after ?? null;
+  }
+
   return {
     ...summarise(lobby, players, seats.length),
     players: seats,
@@ -703,6 +802,13 @@ export async function presentLobby(lobby: LobbyRow, viewerId: string): Promise<L
     investigation,
     events,
     winner: lobby.winner ?? null,
+    phaseStartedAt,
+    phaseSeconds,
+    phaseEndsAt,
+    roomExpiresIn,
+    ratingDelta,
+    ratingAfter,
+    sideWinRates: await getSideWinRates(),
   };
 }
 
@@ -1100,6 +1206,9 @@ async function finishGame(
 /* Statistics                                                                 */
 /* -------------------------------------------------------------------------- */
 
+/** Mirrors `mc_ranked_min_games()` in 0004_rating_v2.sql. */
+const RANKED_MIN_GAMES = 5;
+
 function ratio(part: number, total: number): number {
   if (!total) return 0;
   return Math.round((part / total) * 1000) / 10;
@@ -1120,6 +1229,7 @@ export async function getStats(playerId: string): Promise<PlayerStats> {
 
   const gamesPlayed = player.games_played;
   const rankValue = typeof rankRow === "number" ? rankRow : toNumber(rankRow, 0);
+  const sideWinRates = await getSideWinRates();
 
   return {
     playerId,
@@ -1138,6 +1248,11 @@ export async function getStats(playerId: string): Promise<PlayerStats> {
     survived: survivedCount ?? 0,
     survivalRate: ratio(survivedCount ?? 0, gamesPlayed),
     rank: rankValue > 0 ? rankValue : null,
+    // explains the model instead of leaving the player staring at a number
+    sideWinRates,
+    ranked: gamesPlayed >= RANKED_MIN_GAMES,
+    rankedMinGames: RANKED_MIN_GAMES,
+    gamesUntilRanked: Math.max(0, RANKED_MIN_GAMES - gamesPlayed),
   };
 }
 
@@ -1230,16 +1345,29 @@ export async function getLeaderboard(options: {
 
   const total = players.length > 0 ? toNumber(players[players.length - 1].rank) : 0;
 
+  let viewerIsRanked = false;
+  let viewerPlayed = 0;
+  let viewerRating = 1000;
+  if (options.viewerId) {
+    const viewer = await getPlayerById(options.viewerId);
+    viewerPlayed = viewer?.games_played ?? 0;
+    viewerRating = toNumber(viewer?.rating, 1000);
+    viewerIsRanked = viewerPlayed >= RANKED_MIN_GAMES;
+  }
+
   let me: LeaderboardRow | null = players.find((row) => row.isMe) ?? null;
   if (!me && options.viewerId) {
     const stats = await getStats(options.viewerId);
-    if (stats.rank) {
+    const player = await getPlayerById(options.viewerId);
+    // an unranked viewer still gets a row: `rank: 0` means "provisional", and
+    // the page turns it into "play n more matches" instead of showing nothing
+    if (stats.gamesPlayed > 0 || stats.rank) {
       me = {
-        rank: stats.rank,
+        rank: stats.rank ?? 0,
         id: options.viewerId,
-        username: "",
-        displayName: "",
-        photoUrl: null,
+        username: player?.username ?? "",
+        displayName: player?.display_name ?? "",
+        photoUrl: player?.photo_url ?? null,
         rating: stats.rating,
         gamesPlayed: stats.gamesPlayed,
         gamesWon: stats.gamesWon,
@@ -1251,7 +1379,17 @@ export async function getLeaderboard(options: {
     }
   }
 
-  return { players, total, page, pageSize, me };
+  return {
+    players,
+    total,
+    page,
+    pageSize,
+    me,
+    viewerRanked: viewerIsRanked,
+    viewerGamesPlayed: viewerPlayed,
+    viewerRating: viewerRating,
+    rankedMinGames: RANKED_MIN_GAMES,
+  };
 }
 
 /* -------------------------------------------------------------------------- */

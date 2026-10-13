@@ -84,9 +84,28 @@ export default function LeaderboardPage() {
         ) : error ? (
           <ErrorState message={error} onRetry={refresh} />
         ) : players.length === 0 ? (
-          <EmptyState icon={<Trophy size={22} />} title={t.leaderboardEmpty} body={t.noStats} />
+          <>
+            <EmptyState icon={<Trophy size={22} />} title={t.leaderboardEmpty} body={t.noStats} />
+            {/* an empty board with games played needs a reason, not just an empty list */}
+            {data && data.viewerGamesPlayed > 0 && !data.viewerRanked ? (
+              <div className="my-rank-card is-provisional">
+                <span className="leader-rank">—</span>
+                <Avatar name={t.me} />
+                <div className="leader-identity">
+                  <strong>{t.provisional}</strong>
+                  <span>
+                    {interpolate(t.provisionalHint, {
+                      n: Math.max(0, (data.rankedMinGames ?? 5) - data.viewerGamesPlayed),
+                    })}
+                  </span>
+                </div>
+                <span className="leader-rating">{Math.round(data.viewerRating)}</span>
+              </div>
+            ) : null}
+          </>
         ) : (
           <>
+            <p className="leaderboard-note">{interpolate(t.ratingExplainerBody, { min: 5 })}</p>
             {podium.length > 0 ? (
               <section className="podium">
                 {PODIUM_ORDER.map((rank) => {

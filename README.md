@@ -125,10 +125,17 @@ retried request or two racing devices cannot corrupt state:
 - `start_game(id, player, min)` — host-only, locks the row `FOR UPDATE`, refuses
   a short lobby or an already-started game, shuffles and assigns roles.
 - `finish_game(id, winner, rounds)` — idempotent (`status = 'active'` guard), so
-  statistics and rating can never be counted twice.
+  statistics and rating can never be counted twice. Survival is read from the
+  live lobby seat rather than `mc_game_players.is_alive`, which only ever held
+  its column default.
 - `cancel_game(id)` — abandoned matches award nothing.
+- `mc_expire_lobbies()` — closes rooms nobody is playing in. Returns the ids it
+  closed with a reason (`empty`, `idle`, `expired`).
+- `mc_side_win_rates()` — the observed win rate per side, clamped to 25–75%.
+  This is the `expected` value the rating model scores against.
 - `leaderboard(limit, offset)` / `leaderboard_rank(player)` — deterministic
-  ordering: `rating DESC, games_won DESC, games_played ASC, id ASC`.
+  ordering: `rating DESC, games_won DESC, games_played ASC, id ASC`. A player
+  needs `mc_ranked_min_games()` (5) matches before they appear.
 
 Every table has RLS **enabled and forced**, with all grants to `anon` and
 `authenticated` revoked, so a leaked publishable key cannot read a lobby, a role
@@ -136,19 +143,55 @@ or a statistic from a browser.
 
 ### Rating
 
-A damped Elo-style score starting at 1000, with a K-factor that shrinks as
-experience grows (48 → 32 → 24). Newcomers can climb quickly; veterans need
-consistency, so grinding a single game does not outrank a long record. A win is
-`+K`, a loss `−K`, and the rating never drops below 100.
+A side-aware Elo starting at 1000. A match is scored against the *expected*
+result for the player's own side:
+
+```
+delta = (actual - expected) * K
+```
+
+- `expected` is the observed win rate of that side — mafia wins far less often
+  than town, so a mafia win is worth roughly three times a town win.
+- `K` decays with experience: **24 → 20 → 16** (`mc_rating_k`).
+
+A single match therefore moves the rating by a few points, never the 24 points
+the previous model awarded, and it can never shift more than 2%. Losing as town
+hurts more than winning as town does, because town is the favoured side. The
+rating never drops below 100, and a player stays out of the leaderboard until
+they have 5 completed matches, so one lucky game cannot take a podium.
+
+### Room lifecycle
+
+Rooms used to survive their owner: create a room, close Telegram, and it sat
+`waiting` forever — invisible to everyone but still locking the owner out of
+creating a new one. There is no cron in this project, so the sweep rides on
+lobby reads (`expireStaleLobbies()`, throttled to once per 30 s per process):
+
+- no seated members → closed immediately;
+- nobody seen for `mc_lobby_idle_seconds()` (60 s) → closed;
+- a room that waited `mc_lobby_lifetime_seconds()` (600 s / 10 min) and never
+  started → closed;
+- a running match with everyone gone is closed through `cancel_game`, so the
+  `mc_games` row is not left `active` forever.
+
+Clients see the countdown (`roomExpiresIn` on `LobbyView`) and are sent home with
+a notice if the room closes while they sit in it.
 
 ## Real-time updates
 
 Lobby state is synchronised in two layers:
 
 1. **Supabase Realtime** — the server broadcasts a small "lobby changed" ping on
-   `lobby:<id>`; subscribed clients immediately refetch.
+   the shared `mafia-notify` channel (`lib/game/realtime-channel.ts`); clients
+   subscribe to the same constant and filter on the `lobbyId` in the payload.
+   One socket per tab instead of one per room. Both sides import the same
+   constant, because an earlier version had the server on `mafia-notify` and the
+   client on `lobby:<id>`, so nothing ever arrived and polling hid it.
 2. **Version polling** — clients poll `/api/lobbies?id=…&since=<version>` every
    2.5 s and the server answers `304 Not Modified` when nothing changed.
+
+`tests/realtime.mjs` proves the push path end to end against the live project —
+if a broadcast stops arriving, that test fails.
 
 The database is the only source of truth, so a missed broadcast costs latency
 but never correctness. This works on serverless hosts where an in-process
@@ -183,19 +226,30 @@ tests/                     unit, e2e and browser layout suites
 ## Verification
 
 ```sh
-npm run verify         # lint + typecheck + 82 unit tests + secrets + SQL + build
-npm run test:e2e       # boots `next start` and exercises the HTTP API
-npm run test:layout    # measures quick-card / join-form in uz, ru, en
-npm run test:gameplay  # 6 real players, real DB, one full match end to end
-npm run db:check       # live read/write verification against the project
-npm run verify:full    # all of the above
+npm run verify          # lint + typecheck + 87 unit tests + secrets + SQL + build
+npm run test:e2e        # boots `next start` and exercises the HTTP API
+npm run test:layout     # measures quick-card / join-form in uz, ru, en
+npm run test:navigation # create-room dialog → /lobby/<code> → leave → home
+npm run test:profile    # nickname, avatar, rating explainer, dialog geometry
+npm run test:game-screen# phase guide, countdown, role reveal, result banner
+npm run test:gameplay   # 6 real players, real DB, one full match end to end
+npm run test:realtime   # proves a broadcast reaches a real WebSocket client
+npm run db:check        # live read/write verification against the project
+npm run db:clean        # remove leftover test/demo rows (dry run without --yes)
+npm run verify:full     # all of the above
 ```
 
 `test:gameplay` signs real Telegram `initData` with the real bot token, creates
 six players, runs a whole match (lobby → join → host start → night → day →
 verdict) and asserts role secrecy, host authorisation, duplicate-vote
-rejection, phase validation and the persisted statistics. It needs a reachable
-database.
+rejection, phase validation, the rating arithmetic, survival tracking, that a
+one-match player stays unranked, and that the room sweep closes an abandoned
+room. It needs a reachable database.
+
+`test:game-screen` answers the question the match screen kept failing to answer:
+for night, day, post-action, spectating and result states it asserts that the
+player can see which phase it is, how long is left, whose turn it is and what
+just happened — and that the phase and role animations actually replay.
 
 `test:layout` drives the locally installed Chrome/Edge (override with
 `CHROME_PATH`) and asserts that `.quick-card` and `.join-form` measure **the

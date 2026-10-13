@@ -17,6 +17,7 @@ import {
   Swords,
   Trophy,
   UsersRound,
+  Vote,
 } from "lucide-react";
 import { useApp } from "@/app/providers";
 import {
@@ -30,6 +31,14 @@ import {
   TopBar,
 } from "@/components/ui";
 import { postLobbyAction, useLobby } from "@/components/use-lobby";
+import { PhaseBar, PhaseClock } from "@/components/phase-clock";
+import {
+  GameMoment,
+  RoleAmbience,
+  RoleReveal,
+  momentKindFor,
+  useMomentEvent,
+} from "@/components/game-moment";
 import { interpolate, roleLabel } from "@/lib/i18n";
 import { translateEvent, PHASE_TAG } from "@/lib/game/events";
 import type { GameRole, LobbyView, SeatView } from "@/lib/types";
@@ -57,7 +66,9 @@ export default function GamePage({ params }: { params: Promise<{ code: string }>
   const [leaving, setLeaving] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [showLog, setShowLog] = useState(false);
+  const [showRole, setShowRole] = useState(false);
   const lastPhase = useRef<string | null>(null);
+  const revealedRole = useRef<string | null>(null);
 
   useEffect(() => {
     setLobby(lobby);
@@ -74,6 +85,15 @@ export default function GamePage({ params }: { params: Promise<{ code: string }>
     }
     lastPhase.current = marker;
   }, [lobby, buzz]);
+
+  // Your role is announced once, at the moment the match starts. Re-announcing
+  // it every time you reopen the Mini App mid-game would just be noise.
+  useEffect(() => {
+    const role = lobby?.me.role;
+    if (!role || lobby?.round !== 1 || revealedRole.current === role) return;
+    revealedRole.current = role;
+    setShowRole(true);
+  }, [lobby?.me.role, lobby?.round]);
 
   // a lobby that is still waiting belongs on the room screen
   useEffect(() => {
@@ -148,20 +168,65 @@ export default function GamePage({ params }: { params: Promise<{ code: string }>
             }
           />
         ) : (
-          <GameBoard
-            lobby={lobby}
-            online={online}
-            busy={busy || leaving}
-            viewerId={profile?.id ?? ""}
-            selected={selected}
-            showLog={showLog}
-            onToggleLog={() => setShowLog((value) => !value)}
-            onAct={(id) => void act(id)}
-            onExit={() => void exit()}
-          />
+          <>
+            {/* the night belongs to the roles that act at night */}
+            <RoleAmbience
+              role={lobby.me.role}
+              phase={lobby.phase === "day" ? "day" : "night"}
+              active={lobby.status === "playing"}
+            />
+            <GameBoard
+              lobby={lobby}
+              online={online}
+              busy={busy || leaving}
+              viewerId={profile?.id ?? ""}
+              selected={selected}
+              showLog={showLog}
+              onToggleLog={() => setShowLog((value) => !value)}
+              onAct={(id) => void act(id)}
+              onExit={() => void exit()}
+            />
+            <MatchDramas lobby={lobby} />
+            {showRole && lobby.me.role ? (
+              <RoleReveal
+                role={lobby.me.role}
+                label={t.role}
+                name={roleLabel(lobby.me.role, t)}
+                allies={lobby.allies.map((ally) => ally.name)}
+                alliesLabel={t.allies}
+                skipLabel={t.gotIt}
+                onDone={() => setShowRole(false)}
+              />
+            ) : null}
+          </>
         )}
       </div>
     </PageShell>
+  );
+}
+
+/**
+ * Turns each significant chronicle line into a full-screen beat: the rope drops
+ * on an elimination, the doctor pulls someone back, night falls, the match ends.
+ * Driven by the event id so it fires exactly once per event, and it can be
+ * dismissed — a player who has read it four times should not be trapped.
+ */
+function MatchDramas({ lobby }: { lobby: LobbyView }) {
+  const { language, buzz } = useApp();
+  const { moment, clear } = useMomentEvent(lobby.events);
+
+  useEffect(() => {
+    if (!moment) return;
+    buzz(momentKindFor(moment) === "elimination" ? "heavy" : "medium");
+  }, [moment, buzz]);
+
+  if (!moment) return null;
+  return (
+    <GameMoment
+      event={moment}
+      caption={translateEvent(moment.key, moment.params, language)}
+      onDone={clear}
+    />
   );
 }
 
@@ -189,6 +254,7 @@ function GameBoard({
   const { t, language, buzz } = useApp();
   const finished = lobby.status === "completed" && lobby.phase === "finished";
   const cancelled = lobby.status === "cancelled";
+  const inPlay = lobby.status === "playing" && (lobby.phase === "night" || lobby.phase === "day");
 
   const aliveSeats = useMemo(() => lobby.players.filter((p) => p.alive), [lobby.players]);
   const deadSeats = useMemo(() => lobby.players.filter((p) => !p.alive), [lobby.players]);
@@ -231,6 +297,13 @@ function GameBoard({
           <small>
             {interpolate(t.round, { n: lobby.round })} · {aliveSeats.length}/{lobby.players.length}
           </small>
+          {/* the rating move used to be invisible until the player went looking */}
+          {lobby.ratingDelta !== null && lobby.ratingDelta !== 0 ? (
+            <span className={`result-delta ${lobby.ratingDelta > 0 ? "is-up" : "is-down"}`}>
+              {lobby.ratingDelta > 0 ? "+" : ""}
+              {Math.round(lobby.ratingDelta * 100) / 100} · {Math.round(lobby.ratingAfter ?? 0)}
+            </span>
+          ) : null}
         </div>
       ) : cancelled ? (
         <div className="result-banner result-cancelled">
@@ -238,7 +311,13 @@ function GameBoard({
           <strong>{t.cancelled}</strong>
         </div>
       ) : (
-        <div className={`round-banner round-${lobby.phase} phase-pulse`} data-phase={lobby.phase}>
+        // `key` forces the entry animation to replay on every phase change —
+        // React reuses this node, so the class alone would only ever fire once.
+        <div
+          key={`${lobby.phase}-${lobby.round}`}
+          className={`round-banner round-${lobby.phase} phase-pulse`}
+          data-phase={lobby.phase}
+        >
           <span className="round-icon">
             {lobby.phase === "night" ? <Moon size={22} /> : <Sun size={22} />}
           </span>
@@ -248,11 +327,44 @@ function GameBoard({
             </strong>
             <span>{PHASE_TAG[lobby.phase === "night" ? "nightQuiet" : "dayGather"][language]}</span>
           </div>
+          {inPlay ? (
+            <PhaseClock endsAt={lobby.phaseEndsAt} totalSeconds={lobby.phaseSeconds} phase={lobby.phase as "night" | "day"} />
+          ) : null}
           <span className="pill">
             <UsersRound size={13} /> {aliveSeats.length}
           </span>
         </div>
       )}
+
+      {inPlay ? (
+        <>
+          <PhaseBar
+            endsAt={lobby.phaseEndsAt}
+            totalSeconds={lobby.phaseSeconds}
+            phase={lobby.phase as "night" | "day"}
+          />
+          {/* where are we in the match: night and day alternate, and knowing the
+              round count is the difference between "it is taking long" and
+              "we are on night 3 of 4" */}
+          <div className="round-track" aria-hidden="true">
+            {Array.from({ length: Math.max(lobby.round, 1) }, (_, index) => index + 1).map((round) => (
+              <span
+                key={round}
+                className={`round-pip${round === lobby.round ? " is-current" : " is-done"}`}
+                style={{ animationDelay: `${round * 45}ms` }}
+              >
+                {round}
+              </span>
+            ))}
+            <span className="round-track-label">
+              {lobby.phase === "night" ? t.night : t.day} · {lobby.round}
+            </span>
+          </div>
+        </>
+      ) : null}
+
+      {/* ---------------- what is happening right now ---------------- */}
+      {inPlay ? <PhaseGuide lobby={lobby} myRole={myRole} canAct={canAct} /> : null}
 
       <div className="game-status-row">
         <ConnectionBadge online={online} />
@@ -263,7 +375,8 @@ function GameBoard({
 
       {/* ---------------- own role ---------------- */}
       {myRole && !cancelled ? (
-        <div className={`role-card role-${myRole}`}>
+        // `key` replays the reveal animation whenever the round changes
+        <div key={`role-${lobby.round}`} className={`role-card role-${myRole}`}>
           <span className="role-icon">
             {(() => {
               const Icon = ROLE_ICON[myRole];
@@ -351,11 +464,12 @@ function GameBoard({
         <div className="player-board">
           {lobby.players.map((seat) => (
             <PlayerRow
-              key={seat.id}
+              // the round in the key makes a freshly eliminated player animate in
+              key={seat.alive ? seat.id : `${seat.id}-dead-${lobby.round}`}
               seat={seat}
               isMe={seat.id === viewerId}
               revealRole={finished}
-              isMafiaTeam={mySide === "mafia" && seat.role === "mafia"}
+              isAlly={mySide === "mafia" && seat.role === "mafia"}
             />
           ))}
         </div>
@@ -408,22 +522,111 @@ function GameBoard({
   );
 }
 
+/**
+ * The single biggest complaint about the match was "I had no idea what was
+ * happening". This states the rule of the current phase, says whether the turn
+ * is yours, and surfaces the newest chronicle line — which is what actually
+ * explains what just happened.
+ */
+function PhaseGuide({
+  lobby,
+  myRole,
+  canAct,
+}: {
+  lobby: LobbyView;
+  myRole?: GameRole;
+  canAct: boolean;
+}) {
+  const { t, language } = useApp();
+  const night = lobby.phase === "night";
+  const newest = lobby.events[lobby.events.length - 1] ?? null;
+  const actsAtNight = myRole !== undefined && myRole !== "citizen";
+
+  return (
+    <section className={`phase-guide guide-${night ? "night" : "day"}`}>
+      <div className="guide-head">
+        <span className="guide-title">
+          {lobby.me.alive ? (night ? t.guideNightTitle : t.guideDayTitle) : t.guideSpectatorTitle}
+        </span>
+        {canAct ? (
+          <span className="guide-badge is-yours">
+            <span className="guide-pulse" aria-hidden="true" />
+            {t.yourMove}
+          </span>
+        ) : null}
+      </div>
+      <p className="guide-body">
+        {!lobby.me.alive
+          ? t.guideSpectatorBody
+          : night && !actsAtNight
+            ? t.onlyNightPlayersAct
+            : night
+              ? t.guideNightBody
+              : t.guideDayBody}
+      </p>
+
+      {canAct ? (
+        <p className="guide-step">
+          <strong>{night ? t.choose : t.chooseVote}</strong>
+        </p>
+      ) : lobby.me.actionDone ? (
+        <p className="guide-step is-waiting">
+          <Check size={14} />
+          <span>
+            <strong>{t.yourActionSent}</strong> — {t.yourActionSentBody}
+          </span>
+        </p>
+      ) : !night && lobby.me.alive ? (
+        <p className="guide-step is-waiting">
+          <Vote size={14} />
+          <span>
+            <strong>{t.votesComing}</strong> — {t.votesComingBody}
+          </span>
+        </p>
+      ) : null}
+
+      {newest ? (
+        <div className={`guide-latest latest-${newest.kind}`} key={newest.id}>
+          <span className="latest-tag">{latestTagFor(newest.kind, night, t)}</span>
+          <span>{translateEvent(newest.key, newest.params, language)}</span>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+/**
+ * Labels the surfaced line honestly: only eliminations and saves are a
+ * "result", and labelling every line "night result" made the panel read as
+ * noise rather than news.
+ */
+function latestTagFor(
+  kind: string,
+  night: boolean,
+  t: ReturnType<typeof useApp>["t"],
+): string {
+  if (kind === "elimination") return night ? t.nightResultHeading : t.dayResultHeading;
+  if (kind === "saved") return t.savedSomebody;
+  if (kind === "result") return t.finished;
+  return t.events;
+}
+
 function PlayerRow({
   seat,
   isMe,
   revealRole,
-  isMafiaTeam,
+  isAlly,
 }: {
   seat: SeatView;
   isMe: boolean;
   revealRole: boolean;
-  isMafiaTeam: boolean;
+  isAlly: boolean;
 }) {
   const { t } = useApp();
   return (
     <div
       className={`game-player${seat.alive ? "" : " is-dead"}${isMe ? " is-me" : ""}${
-        isMafiaTeam ? " is-ally" : ""
+        isAlly ? " is-ally" : ""
       }`}
     >
       <Avatar name={seat.name} avatar={seat.avatar} size="small" />

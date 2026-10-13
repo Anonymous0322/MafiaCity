@@ -129,9 +129,6 @@ function HomeScreen({ onJoined }: { onJoined: (lobby: LobbyView) => void }) {
       <section className="hero">
         <div className="hero-texture" aria-hidden="true" />
         <div className="hero-content">
-          <span className="hero-kicker">
-            <span className="live-dot" /> {t.online}
-          </span>
           <div className="hero-identity">
             <Avatar
               name={displayName}
@@ -496,9 +493,6 @@ export default function HomePage() {
         <HomeScreenWithRedirect />
       </Suspense>
       <footer className="app-footer">
-        <span>
-          <span className="footer-dot" /> {t.online}
-        </span>
         <span>MAFIA · {new Date().getFullYear()}</span>
       </footer>
     </PageShell>

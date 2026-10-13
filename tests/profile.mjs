@@ -90,9 +90,13 @@ const PLAYER = {
 const PROFILE_PAYLOAD = {
   profile: PLAYER,
   stats: {
-    playerId: PLAYER.id, rating: 1012, peakRating: 1012, gamesPlayed: 0, gamesWon: 0,
-    gamesLost: 0, winRate: 0, mafiaGames: 0, mafiaWins: 0, mafiaWinRate: 0,
-    townGames: 0, townWins: 0, townWinRate: 0, survived: 0, survivalRate: 0, rank: null,
+    playerId: PLAYER.id, rating: 1006, peakRating: 1006, gamesPlayed: 3, gamesWon: 2,
+    gamesLost: 1, winRate: 66.7, mafiaGames: 1, mafiaWins: 1, mafiaWinRate: 100,
+    townGames: 2, townWins: 1, townWinRate: 50, survived: 1, survivalRate: 33.3, rank: null,
+    // not enough matches for the board yet — the page must say so rather than
+    // showing an empty "#rank"
+    sideWinRates: { mafia: 34, town: 66 }, ranked: false, rankedMinGames: 5,
+    gamesUntilRanked: 2,
   },
   history: [],
 };
@@ -182,6 +186,11 @@ const profile = await page.evaluate(() => ({
     const img = document.querySelector(".avatar-large img");
     return img ? { complete: img.complete, width: img.naturalWidth } : null;
   })(),
+  provisional: document.querySelector(".provisional-note")?.textContent?.trim() ?? "",
+  survival: document.querySelector(".survival-card strong")?.textContent?.trim() ?? "",
+  mafiaWorth: document.querySelector(".worth-mafia strong")?.textContent?.trim() ?? "",
+  townWorth: document.querySelector(".worth-town strong")?.textContent?.trim() ?? "",
+  explainer: document.querySelector(".rating-explainer")?.textContent?.trim() ?? "",
 }));
 
 check("profile shows the nickname", profile.name === PLAYER.name, profile.name);
@@ -191,6 +200,26 @@ check(
   Boolean(profile.avatarImg?.complete && profile.avatarImg.width > 0),
   profile.avatarImg ? `naturalWidth=${profile.avatarImg.width}` : "no <img>",
 );
+
+// the rating used to jump 24 points on a single game with no explanation
+check(
+  "an unranked player is told why",
+  profile.provisional.includes("Reyting") && profile.provisional.includes("2"),
+  profile.provisional,
+);
+check(
+  "the survival rate reflects real deaths, not a 100% default",
+  profile.survival === "33.3%" && !profile.survival.includes("100"),
+  profile.survival,
+);
+check(
+  "a mafia win is shown as worth more than a town win",
+  profile.mafiaWorth !== "" &&
+    profile.townWorth !== "" &&
+    Number(profile.mafiaWorth.replace("+", "")) > Number(profile.townWorth.replace("+", "")),
+  `mafia ${profile.mafiaWorth} vs town ${profile.townWorth}`,
+);
+check("the rating model is explained on the page", profile.explainer.length > 40);
 
 /* --------------------------------------------------- create-room dialog -- */
 

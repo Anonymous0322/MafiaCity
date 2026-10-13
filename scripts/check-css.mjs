@@ -24,7 +24,8 @@ for (const dir of ["app", "components"]) {
 const IGNORED = new Set([
   // helpers that only appear inside template literals / expressions
   "is-active", "is-online", "is-offline", "is-me", "is-dead", "is-empty", "is-win",
-  "is-loss", "is-top", "is-ally", "is-selected", "spin", "loadSpinner",
+  "is-loss", "is-top", "is-ally", "is-selected", "is-flat", "is-yours", "is-urgent",
+  "spin", "loadSpinner",
 ]);
 
 const missing = new Map();

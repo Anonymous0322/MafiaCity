@@ -3,7 +3,7 @@
 import { use, useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { Check, Crown, LogOut, Moon, Sparkles, UsersRound } from "lucide-react";
+import { Check, Crown, LogOut, Moon, Sparkles, Timer, UsersRound } from "lucide-react";
 import { useApp } from "@/app/providers";
 import {
   Avatar,
@@ -41,6 +41,15 @@ export default function LobbyPage({ params }: { params: Promise<{ code: string }
       router.replace(`/game/${lobby.code}`);
     }
   }, [lobby, router]);
+
+  // the room was closed while we sat in it (swept as empty or expired)
+  useEffect(() => {
+    if (!lobby || lobby.status !== "cancelled") return;
+    buzz("error");
+    setNotice(t.roomClosed);
+    const timer = window.setTimeout(() => router.replace("/"), 2200);
+    return () => window.clearTimeout(timer);
+  }, [lobby, buzz, setNotice, router, t.roomClosed]);
 
   const start = useCallback(async () => {
     if (!lobby) return;
@@ -189,6 +198,14 @@ function LobbyRoom({
           ))}
         </div>
 
+        {/* an empty room used to sit here forever; it now says when it closes */}
+        <p className="room-expiry">
+          <Timer size={13} />
+          {interpolate(t.roomClosesIn, { n: lobby.roomExpiresIn > 60
+            ? Math.ceil(lobby.roomExpiresIn / 60)
+            : Math.max(0, lobby.roomExpiresIn) })}
+        </p>
+
         <div className="room-footer">
           {isHost ? (
             <button
@@ -204,7 +221,7 @@ function LobbyRoom({
             </button>
           ) : (
             <p className="muted-copy">
-              {ready ? interpolate(t.waiting, {}) : interpolate(t.minPlayers, { n: lobby.minPlayers })}
+              {ready ? t.waitingHost : interpolate(t.minPlayers, { n: lobby.minPlayers })}
             </p>
           )}
           <button type="button" className="ghost-button full-button" onClick={onLeave} disabled={busy}>

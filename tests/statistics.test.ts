@@ -5,47 +5,79 @@ import { test } from "node:test";
  * The rating model lives in SQL (`finish_game`) so it runs inside the same
  * transaction that flips the match to `completed`. These tests mirror that
  * arithmetic exactly; `db:check` proves the deployed function agrees.
+ *
+ * Since migration 0004 the model is a real, side-aware Elo:
+ *   expected = the *observed* win rate of the player's own side
+ *   delta    = (actual - expected) * K,  K = 16 / 24 / 16
  */
 
 const START_RATING = 1000;
 
+/** Mirrors `mc_rating_k`. */
 function kFactor(gamesPlayedBefore: number): number {
-  if (gamesPlayedBefore < 10) return 48;
-  if (gamesPlayedBefore < 30) return 32;
-  return 24;
+  if (gamesPlayedBefore < 10) return 24;
+  if (gamesPlayedBefore < 30) return 20;
+  return 16;
 }
+
+/**
+ * Mirrors `mc_side_win_rates` after a healthy sample: mafia wins roughly a
+ * third of the time, town about two thirds.
+ */
+const MAFIA_RATE = 0.35;
+const TOWN_RATE = 0.65;
 
 /** Mirror of the `finish_game` update for a single player. */
 function settle(
   rating: number,
   gamesPlayedBefore: number,
   won: boolean,
+  side: "mafia" | "town" = "town",
 ): { delta: number; rating: number } {
-  const expected = 0.5;
+  const expected = side === "mafia" ? MAFIA_RATE : TOWN_RATE;
   const actual = won ? 1 : 0;
   const delta = Math.round((actual - expected) * kFactor(gamesPlayedBefore) * 100) / 100;
   return { delta, rating: Math.max(100, rating + delta) };
 }
 
-test("a first win awards the newcomer K", () => {
-  const result = settle(START_RATING, 0, true);
-  assert.equal(result.delta, 24);
-  assert.equal(result.rating, 1024);
+test("a first town win is worth a modest amount, not 24 points", () => {
+  const result = settle(START_RATING, 0, true, "town");
+  // town already wins ~65% of the time, so a win is close to expected
+  assert.equal(result.delta, 8.4);
+  assert.equal(result.rating, 1008.4);
 });
 
-test("a first loss subtracts the newcomer K", () => {
-  const result = settle(START_RATING, 0, false);
-  assert.equal(result.delta, -24);
-  assert.equal(result.rating, 976);
+test("a first mafia win is worth far more, because mafia rarely wins", () => {
+  const town = settle(START_RATING, 0, true, "town");
+  const mafia = settle(START_RATING, 0, true, "mafia");
+  assert.equal(mafia.delta, 15.6);
+  assert.ok(mafia.delta > town.delta * 1.5, `mafia ${mafia.delta} vs town ${town.delta}`);
 });
 
-test("the K-factor decays with experience", () => {
-  assert.equal(kFactor(0), 48);
-  assert.equal(kFactor(9), 48);
-  assert.equal(kFactor(10), 32);
-  assert.equal(kFactor(29), 32);
-  assert.equal(kFactor(30), 24);
-  assert.equal(kFactor(500), 24);
+test("a first loss subtracts proportionally", () => {
+  const town = settle(START_RATING, 0, false, "town");
+  const mafia = settle(START_RATING, 0, false, "mafia");
+  assert.equal(town.delta, -15.6);
+  assert.equal(mafia.delta, -8.4);
+});
+
+test("the K-factor is gentle and decays with experience", () => {
+  assert.equal(kFactor(0), 24);
+  assert.equal(kFactor(9), 24);
+  assert.equal(kFactor(10), 20);
+  assert.equal(kFactor(29), 20);
+  assert.equal(kFactor(30), 16);
+  assert.equal(kFactor(500), 16);
+});
+
+test("one game can never move the rating by a visible amount", () => {
+  for (const side of ["town", "mafia"] as const) {
+    for (const won of [true, false]) {
+      const { delta } = settle(START_RATING, 0, won, side);
+      assert.ok(Math.abs(delta) <= 24, `${side} ${won} moved ${delta}`);
+      assert.ok(Math.abs(delta) <= 1000 * 0.02, `${side} ${won} moved ${delta} (>2%)`);
+    }
+  }
 });
 
 /** Runs a whole record and returns the final rating. */
@@ -93,11 +125,28 @@ test("a losing streak never drops below the floor", () => {
   assert.equal(rating, 100);
 });
 
-test("rating is symmetric around the start value", () => {
-  const win = settle(1000, 0, true);
-  const loss = settle(1000, 0, false);
-  assert.equal(win.rating + loss.rating, 2000);
-  assert.equal(win.delta, -loss.delta);
+test("a favoured side loses more than it wins, and the other way round", () => {
+  // town wins ~65% of the time, so for town a loss is the bigger event
+  const townWin = settle(1000, 12, true, "town");
+  const townLoss = settle(1000, 12, false, "town");
+  const mafiaWin = settle(1000, 12, true, "mafia");
+  const mafiaLoss = settle(1000, 12, false, "mafia");
+  assert.ok(townLoss.delta < -townWin.delta, "a town loss should hurt more than a town win helps");
+  assert.ok(mafiaWin.delta > -mafiaLoss.delta, "a mafia win should be worth more than the sting");
+  assert.ok(townWin.delta > 0 && townLoss.delta < 0);
+  assert.ok(mafiaWin.delta > 0 && mafiaLoss.delta < 0);
+});
+
+test("the two sides are mirror images of each other", () => {
+  // mafia and town partition every win, so expected(mafia) = 1 - expected(town)
+  for (const games of [0, 12, 40]) {
+    const townWin = settle(1000, games, true, "town").delta;
+    const mafiaLoss = settle(1000, games, false, "mafia").delta;
+    const mafiaWin = settle(1000, games, true, "mafia").delta;
+    const townLoss = settle(1000, games, false, "town").delta;
+    assert.equal(townWin, -mafiaLoss, `town win vs mafia loss at ${games} games`);
+    assert.equal(mafiaWin, -townLoss, `mafia win vs town loss at ${games} games`);
+  }
 });
 
 test("grinding is less profitable than a long consistent record", () => {
