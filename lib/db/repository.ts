@@ -384,18 +384,7 @@ export async function createLobby(input: {
       .select()
       .single();
     if (!error) {
-      const lobby = data as LobbyRow;
-      // `join_lobby` leaves `is_host` at its default, so the seat column used to
-      // disagree with `lobbies.host_id` until the first host transfer.
-      await db()
-        .from("mc_lobby_members")
-        .update({ is_host: true })
-        .eq("lobby_id", lobby.id)
-        .eq("player_id", input.hostId)
-        .then(({ error: hostError }) => {
-          if (hostError) throw translatePgError(hostError);
-        });
-      return lobby;
+      return data as LobbyRow;
     }
     if (error.code === "23505" && attempt < 4) continue;
     throw translatePgError(error);
@@ -420,6 +409,19 @@ export async function resolveLobby(reference: string): Promise<LobbyRow> {
   const byCode = await getLobbyByCode(value);
   if (byCode) return byCode;
   throw new AppError("not_found", "lobby_not_found", 404);
+}
+
+export async function markLobbyHost(lobbyId: string, playerId: string): Promise<void> {
+  // `join_lobby` leaves `is_host` at its default (`false`), so this runs
+  // immediately after the host's seat row is inserted.
+  await db()
+    .from("mc_lobby_members")
+    .update({ is_host: true })
+    .eq("lobby_id", lobbyId)
+    .eq("player_id", playerId)
+    .then(({ error }) => {
+      if (error) throw translatePgError(error);
+    });
 }
 
 /** Join through the transactional RPC so seat/race conditions are impossible. */
@@ -1070,14 +1072,14 @@ function actionError(code: string): AppError {
  * whatever has been submitted. This is what makes an abandoned table recover
  * instead of deadlocking forever.
  */
-export async function enforcePhaseDeadline(lobby: LobbyRow, now = Date.now()): Promise<void> {
-  if (lobby.status !== "playing") return;
+export async function enforcePhaseDeadline(lobby: LobbyRow, now = Date.now()): Promise<boolean> {
+  if (lobby.status !== "playing") return false;
   const state: LobbyState = lobby.state ?? EMPTY_STATE;
   const startedAt = state.phaseStartedAt ? Date.parse(state.phaseStartedAt) : 0;
-  if (!Number.isFinite(startedAt) || startedAt <= 0) return;
+  if (!Number.isFinite(startedAt) || startedAt <= 0) return false;
 
   const budget = lobby.phase === "night" ? RULES.nightSeconds : RULES.daySeconds;
-  if (now - startedAt < budget * 1000) return;
+  if (now - startedAt < budget * 1000) return false;
 
   const members = await getMembers(lobby.id);
   if (members.length === 0) {
@@ -1088,11 +1090,11 @@ export async function enforcePhaseDeadline(lobby: LobbyRow, now = Date.now()): P
       .then(({ error }) => {
         if (error) throw translatePgError(error);
       });
-    return;
+    return true;
   }
 
   const gameId = await getGameId(lobby.id);
-  if (!gameId) return;
+  if (!gameId) return false;
 
   const players = await getPlayersByIds(members.map((member) => member.player_id));
   const enginePlayers = toEnginePlayers(members, players);
@@ -1100,6 +1102,23 @@ export async function enforcePhaseDeadline(lobby: LobbyRow, now = Date.now()): P
 
   if (lobby.phase === "night") {
     const outcome = resolveNight(enginePlayers, state.nightActions ?? { mafiaVotes: {} });
+
+    if (outcome.investigatedTargetId && outcome.detectiveId) {
+      const subject = enginePlayers.find((p) => p.id === outcome.investigatedTargetId);
+      await db()
+        .from("mc_investigations")
+        .insert({
+          game_id: gameId,
+          detective_id: outcome.detectiveId,
+          target_id: outcome.investigatedTargetId,
+          is_mafia: subject?.role === "mafia",
+          round_number: round,
+        })
+        .then(({ error }) => {
+          if (error && error.code !== "23505") throw translatePgError(error);
+        });
+    }
+
     if (outcome.killedId) {
       const victim = enginePlayers.find((entry) => entry.id === outcome.killedId);
       await syncAliveFlags(members, enginePlayers);
@@ -1110,6 +1129,27 @@ export async function enforcePhaseDeadline(lobby: LobbyRow, now = Date.now()): P
         key: "event.mafiaKill",
         params: { player: victim?.name ?? "?" },
       });
+    } else if (outcome.savedId) {
+      await appendEvent(gameId, lobby.id, {
+        round,
+        phase: "night",
+        kind: "saved",
+        key: "event.doctorSaved",
+      });
+    } else if (outcome.disagreement) {
+      await appendEvent(gameId, lobby.id, {
+        round,
+        phase: "night",
+        kind: "standoff",
+        key: "event.mafiaDisagreement",
+      });
+    } else {
+      await appendEvent(gameId, lobby.id, {
+        round,
+        phase: "night",
+        kind: "quiet",
+        key: "event.nightNoKill",
+      });
     }
     const winner = evaluateWinState(enginePlayers);
     if (winner.winner) {
@@ -1118,7 +1158,7 @@ export async function enforcePhaseDeadline(lobby: LobbyRow, now = Date.now()): P
       await appendEvent(gameId, lobby.id, { round, phase: "day", kind: "phase", key: "event.dayBreaks" });
       await resetPhase(lobby.id, "day", round);
     }
-    return;
+    return true;
   }
 
   // day
@@ -1133,6 +1173,13 @@ export async function enforcePhaseDeadline(lobby: LobbyRow, now = Date.now()): P
       key: "event.eliminatedByVote",
       params: { player: victim?.name ?? "?" },
     });
+  } else {
+    await appendEvent(gameId, lobby.id, {
+      round,
+      phase: "day",
+      kind: "standoff",
+      key: "event.voteTie",
+    });
   }
   const winner = evaluateWinState(enginePlayers);
   if (winner.winner) {
@@ -1146,6 +1193,7 @@ export async function enforcePhaseDeadline(lobby: LobbyRow, now = Date.now()): P
     });
     await resetPhase(lobby.id, "night", round + 1);
   }
+  return true;
 }
 
 async function syncAliveFlags(members: MemberRow[], enginePlayers: GamePlayer[]): Promise<void> {

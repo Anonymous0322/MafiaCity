@@ -11,6 +11,7 @@ import {
   joinLobby,
   leaveLobby,
   listOpenLobbies,
+  markLobbyHost,
   MAX_PLAYERS,
   MIN_PLAYERS,
   presentLobby,
@@ -65,13 +66,17 @@ export async function GET(request: NextRequest) {
       const lobby = await resolveLobby(lobbyId);
       // A phase that has outlived its window is force-resolved on read, so an
       // abandoned table always makes progress.
-      await enforcePhaseDeadline(lobby);
-      const current = (await resolveLobby(lobbyId)) ?? lobby;
-      const view = await presentLobby(current, playerId);
+      const changed = await enforcePhaseDeadline(lobby);
+      const current = changed ? await getLobbyById(lobby.id) ?? lobby : lobby;
+
+      // Fast-path 304 before running the multi-table projection queries.
       const since = Number(params.get("since"));
-      if (Number.isFinite(since) && since === view.version) {
+      const currentVersion = Number(current.version);
+      if (!changed && Number.isFinite(since) && Number.isFinite(currentVersion) && since === currentVersion) {
         return new NextResponse(null, { status: 304 });
       }
+
+      const view = await presentLobby(current, playerId);
       return NextResponse.json({ lobby: view, serverTime: Date.now() });
     }
 
@@ -140,6 +145,7 @@ export async function POST(request: NextRequest) {
           maxPlayers: input.maxPlayers,
         });
         await joinLobby(lobby.id, playerId);
+        await markLobbyHost(lobby.id, playerId);
         const created = (await getLobbyById(lobby.id))!;
         const view = await presentLobby(created, playerId);
         void publishLobbyChange(created.id, view.version, "created");

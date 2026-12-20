@@ -20,6 +20,7 @@ import {
 } from "@/components/ui";
 import { postLobbyAction, useLobby } from "@/components/use-lobby";
 import { interpolate } from "@/lib/i18n";
+import { RULES } from "@/lib/game/constants";
 import type { LobbyView } from "@/lib/types";
 
 export default function LobbyPage({ params }: { params: Promise<{ code: string }> }) {
@@ -246,7 +247,20 @@ function LobbyRoom({
               <Check size={12} />
             </span>
             <span>
-              {t.players}: {lobby.maxPlayers - lobby.minPlayers + 1}–{lobby.maxPlayers}
+              {t.players}: {lobby.minPlayers}–{lobby.maxPlayers}
+            </span>
+          </li>
+          <li>
+            <span className="rule-check">
+              <Check size={12} />
+            </span>
+            <span>
+              {(() => {
+                const count = Math.max(lobby.minPlayers, lobby.playerCount);
+                const mafia = RULES.mafiaFor(count);
+                const citizens = Math.max(1, count - mafia - RULES.doctorCount - RULES.detectiveCount);
+                return `${t.rolesInGame}: ${t.mafia} ${mafia} · ${t.doctor} ${RULES.doctorCount} · ${t.detective} ${RULES.detectiveCount} · ${t.citizen} ${citizens}`;
+              })()}
             </span>
           </li>
           <li>

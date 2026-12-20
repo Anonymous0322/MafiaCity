@@ -22,7 +22,7 @@ import { MAX_PLAYERS, MIN_PLAYERS } from "@/lib/game/constants";
 import type { LobbySummary, LobbyView } from "@/lib/types";
 
 function HomeScreen({ onJoined }: { onJoined: (lobby: LobbyView) => void }) {
-  const { t, profile, buzz, setNotice } = useApp();
+  const { t, profile, buzz, setNotice, webApp } = useApp();
   const router = useRouter();
   const searchParams = useSearchParams();
 
@@ -61,8 +61,8 @@ function HomeScreen({ onJoined }: { onJoined: (lobby: LobbyView) => void }) {
     return () => window.clearInterval(timer);
   }, [load]);
 
-  // deep link: /?join=MAF-XXXXXX
-  const deepLink = searchParams.get("join");
+  // deep link: /?join=MAF-XXXXXX or Telegram startapp=MAF-XXXXXX
+  const deepLink = searchParams.get("join") || webApp?.initDataUnsafe?.start_param || null;
   const autoJoined = useRef(false);
   useEffect(() => {
     if (!deepLink || autoJoined.current) return;

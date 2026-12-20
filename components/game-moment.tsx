@@ -72,7 +72,13 @@ export function GameMoment({
         {kind === "saved" ? <HealStage /> : null}
         {kind === "standoff" ? <StandoffStage /> : null}
         {kind === "phase" ? <PhaseStage phase={phase} /> : null}
-        {kind === "result" ? <ResultStage winner={event.params.winner as GameWinner} /> : null}
+        {kind === "result" ? (
+          <ResultStage
+            winner={
+              event.params.winner === "mafia" || event.key === "event.mafiaWin" ? "mafia" : "town"
+            }
+          />
+        ) : null}
       </div>
       <p className="moment-caption">
         <span className="moment-round">{event.round}</span>
@@ -239,14 +245,18 @@ export function RoleAmbience({
  * deriving state from it without a cascading second render.
  */
 export function useMomentEvent(events: GameEventView[]) {
-  const [shownId, setShownId] = useState<number | null>(null);
+  const [lastSeenId, setLastSeenId] = useState<number>(0);
+  const [activeId, setActiveId] = useState<number | null>(null);
   const lastId = events.reduce((max, event) => Math.max(max, event.id), 0);
 
-  if (lastId > (shownId ?? 0)) {
+  if (lastId > lastSeenId) {
+    setLastSeenId(lastId);
     const latest = events.find((event) => event.id === lastId);
-    if (latest && momentKindFor(latest)) setShownId(latest.id);
+    if (latest && momentKindFor(latest)) {
+      setActiveId(latest.id);
+    }
   }
 
-  const moment = events.find((event) => event.id === shownId) ?? null;
-  return { moment, clear: () => setShownId(null) };
+  const moment = activeId !== null ? events.find((event) => event.id === activeId) ?? null : null;
+  return { moment, clear: () => setActiveId(null) };
 }

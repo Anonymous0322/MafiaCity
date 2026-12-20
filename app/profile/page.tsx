@@ -239,7 +239,7 @@ function RatingExplainer({ stats }: { stats: PlayerStats }) {
         </div>
       </div>
       <small className="muted-copy">
-        {t.observedWinRate}: mafiya {mafiaRate}% · shahar {townRate}%
+        {t.observedWinRate}: {t.mafia} {mafiaRate}% · {t.town} {townRate}%
       </small>
     </section>
   );

@@ -42,6 +42,7 @@ export function useLobby(lobbyId: string | null) {
     lobbyId ? { ...IDLE, loading: true } : IDLE,
   );
   const versionRef = useRef<number | null>(null);
+  const uuidRef = useRef<string | null>(null);
   const inflight = useRef(false);
   const [trackedId, setTrackedId] = useState(lobbyId);
 
@@ -72,6 +73,7 @@ export function useLobby(lobbyId: string | null) {
           return;
         }
         versionRef.current = payload.lobby.version;
+        uuidRef.current = payload.lobby.id;
         setState({
           lobby: payload.lobby,
           loading: false,
@@ -133,7 +135,10 @@ export function useLobby(lobbyId: string | null) {
         const created = supabase
           .channel(REALTIME_CHANNEL)
           .on("broadcast", { event: REALTIME_EVENT }, (message) => {
-            if (isPingForLobby(message?.payload, lobbyId)) {
+            if (
+              isPingForLobby(message?.payload, lobbyId) ||
+              (uuidRef.current !== null && isPingForLobby(message?.payload, uuidRef.current))
+            ) {
               void load({ silent: true });
             }
           })
@@ -151,7 +156,19 @@ export function useLobby(lobbyId: string | null) {
     };
   }, [lobbyId, load]);
 
-  return { ...state, refresh: () => load() };
+  const applyLobby = useCallback((next: LobbyView) => {
+    versionRef.current = next.version;
+    uuidRef.current = next.id;
+    setState({
+      lobby: next,
+      loading: false,
+      error: null,
+      online: true,
+      lastSync: Date.now(),
+    });
+  }, []);
+
+  return { ...state, refresh: () => load(), applyLobby };
 }
 
 type ActionResult<T> = { ok: true; data: T } | { ok: false; error: string; code?: string };

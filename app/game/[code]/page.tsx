@@ -41,6 +41,7 @@ import {
 } from "@/components/game-moment";
 import { interpolate, roleLabel } from "@/lib/i18n";
 import { translateEvent, PHASE_TAG } from "@/lib/game/events";
+import { RULES } from "@/lib/game/constants";
 import type { GameRole, LobbyView, SeatView } from "@/lib/types";
 
 const ROLE_ICON: Record<GameRole, typeof Skull> = {
@@ -57,11 +58,18 @@ const ROLE_DESC_KEY: Record<GameRole, "mafiaDesc" | "doctorDesc" | "detectiveDes
   citizen: "citizenDesc",
 };
 
+const ROLE_TIP_KEY: Record<GameRole, "roleTipMafia" | "roleTipDoctor" | "roleTipDetective" | "roleTipCitizen"> = {
+  mafia: "roleTipMafia",
+  doctor: "roleTipDoctor",
+  detective: "roleTipDetective",
+  citizen: "roleTipCitizen",
+};
+
 export default function GamePage({ params }: { params: Promise<{ code: string }> }) {
   const { code } = use(params);
   const router = useRouter();
   const { t, profile, buzz, failWith, errorText, setLobby } = useApp();
-  const { lobby, loading, error, online, refresh } = useLobby(code);
+  const { lobby, loading, error, online, refresh, applyLobby } = useLobby(code);
   const [busy, setBusy] = useState(false);
   const [leaving, setLeaving] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
@@ -90,10 +98,12 @@ export default function GamePage({ params }: { params: Promise<{ code: string }>
   // it every time you reopen the Mini App mid-game would just be noise.
   useEffect(() => {
     const role = lobby?.me.role;
-    if (!role || lobby?.round !== 1 || revealedRole.current === role) return;
-    revealedRole.current = role;
+    if (!role || !lobby || lobby.status !== "playing" || lobby.round !== 1) return;
+    const key = `${lobby.code}:${role}`;
+    if (revealedRole.current === key) return;
+    revealedRole.current = key;
     setShowRole(true);
-  }, [lobby?.me.role, lobby?.round]);
+  }, [lobby]);
 
   // a lobby that is still waiting belongs on the room screen
   useEffect(() => {
@@ -107,7 +117,7 @@ export default function GamePage({ params }: { params: Promise<{ code: string }>
       if (!lobby) return;
       setBusy(true);
       setSelected(targetId);
-      const result = await postLobbyAction({
+      const result = await postLobbyAction<{ lobby?: LobbyView }>({
         action: lobby.phase === "night" ? "night" : "vote",
         lobbyId: lobby.id,
         targetId,
@@ -119,9 +129,12 @@ export default function GamePage({ params }: { params: Promise<{ code: string }>
         failWith(result.error, result.code);
         return;
       }
+      if (result.data.lobby) {
+        applyLobby(result.data.lobby);
+      }
       buzz("medium");
     },
-    [lobby, buzz, failWith],
+    [lobby, buzz, failWith, applyLobby],
   );
 
   /**
@@ -392,9 +405,13 @@ function GameBoard({
                 {t.allies}: {lobby.allies.map((ally) => ally.name).join(", ")}
               </p>
             ) : null}
+            <p className="role-tip">{t[ROLE_TIP_KEY[myRole]]}</p>
           </div>
         </div>
       ) : null}
+
+      {/* ---------------- table composition (public counts only) ---------------- */}
+      {inPlay || finished ? <TableComposition count={lobby.players.length} /> : null}
 
       {lobby.investigation ? (
         <div className="investigation-result">
@@ -539,7 +556,8 @@ function PhaseGuide({
 }) {
   const { t, language } = useApp();
   const night = lobby.phase === "night";
-  const newest = lobby.events[lobby.events.length - 1] ?? null;
+  // `getEvents` returns events ordered by `id DESC`, so index 0 is the newest.
+  const newest = lobby.events[0] ?? null;
   const actsAtNight = myRole !== undefined && myRole !== "citizen";
 
   return (
@@ -592,6 +610,31 @@ function PhaseGuide({
         </div>
       ) : null}
     </section>
+  );
+}
+
+function TableComposition({ count }: { count: number }) {
+  const { t } = useApp();
+  const mafia = RULES.mafiaFor(count);
+  const doctor = RULES.doctorCount;
+  const detective = RULES.detectiveCount;
+  const citizens = Math.max(1, count - mafia - doctor - detective);
+  return (
+    <div className="role-comp" aria-label={t.rolesInGame}>
+      <span className="role-comp-label">{t.rolesInGame}:</span>
+      <span className="role-comp-chip is-mafia">
+        <Skull size={12} /> {t.mafia} <b>{mafia}</b>
+      </span>
+      <span className="role-comp-chip is-doctor">
+        <Shield size={12} /> {t.doctor} <b>{doctor}</b>
+      </span>
+      <span className="role-comp-chip is-detective">
+        <Sparkles size={12} /> {t.detective} <b>{detective}</b>
+      </span>
+      <span className="role-comp-chip is-citizen">
+        <UsersRound size={12} /> {t.citizen} <b>{citizens}</b>
+      </span>
+    </div>
   );
 }
 

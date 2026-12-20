@@ -25,6 +25,7 @@ export type TelegramWebApp = {
   requestFullscreen?(): void;
   setHeaderColor?(color: string): void;
   setBackgroundColor?(color: string): void;
+  openTelegramLink?(url: string): void;
   onEvent(event: string, handler: () => void): void;
   offEvent(event: string, handler: () => void): void;
   HapticFeedback?: {
@@ -100,8 +101,8 @@ export function initWebApp(app: TelegramWebApp | undefined): void {
     app.ready();
     app.expand();
     app.disableVerticalSwipes?.();
-    app.setHeaderColor?.("#151310");
-    app.setBackgroundColor?.("#151310");
+    app.setHeaderColor?.("#0c0b0e");
+    app.setBackgroundColor?.("#0c0b0e");
   } catch {
     /* older SDK versions throw on optional methods */
   }

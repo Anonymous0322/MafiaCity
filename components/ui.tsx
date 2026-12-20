@@ -273,14 +273,24 @@ export function CopyCodeButton({ code, label }: { code: string; label: string })
 }
 
 export function ShareButton({ code }: { code: string }) {
-  const { t, buzz } = useApp();
+  const { t, buzz, setNotice, webApp, botUsername } = useApp();
   async function share() {
-    const url = `${window.location.origin}/?join=${encodeURIComponent(code)}`;
+    const deepLink = botUsername
+      ? `https://t.me/${botUsername}?startapp=${encodeURIComponent(code)}`
+      : `${window.location.origin}/?join=${encodeURIComponent(code)}`;
+    const inviteText = `${t.title} — ${t.inviteFriends}\n${t.roomCode}: ${code}`;
     try {
+      const tgShareUrl = `https://t.me/share/url?url=${encodeURIComponent(deepLink)}&text=${encodeURIComponent(inviteText)}`;
+      if (webApp?.openTelegramLink) {
+        webApp.openTelegramLink(tgShareUrl);
+        buzz("success");
+        return;
+      }
       if (navigator.share) {
-        await navigator.share({ title: t.create, text: `${t.roomCode}: ${code}`, url });
+        await navigator.share({ title: t.title, text: inviteText, url: deepLink });
       } else {
-        await navigator.clipboard.writeText(url);
+        await navigator.clipboard.writeText(`${inviteText}\n${deepLink}`);
+        setNotice(t.copied);
       }
       buzz("success");
     } catch {

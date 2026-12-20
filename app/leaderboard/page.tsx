@@ -177,17 +177,31 @@ export default function LeaderboardPage() {
               </button>
             </div>
 
-            {data?.me && !data.me.displayName && data.me.rank > 0 ? (
+            {data?.me && !players.some((row) => row.isMe) && data.me.rank > 0 ? (
               <div className="my-rank-card">
                 <span className="leader-rank">{data.me.rank}</span>
-                <Avatar name={t.me} />
+                <Avatar name={data.me.displayName || t.me} avatar={data.me.photoUrl} />
                 <div className="leader-identity">
-                  <strong>{t.me}</strong>
+                  <strong>{data.me.displayName || t.me}</strong>
                   <span>
                     {data.me.gamesWon}/{data.me.gamesPlayed} · {data.me.winRate}%
                   </span>
                 </div>
                 <span className="leader-rating">{Math.round(data.me.rating)}</span>
+              </div>
+            ) : data && data.viewerGamesPlayed > 0 && !data.viewerRanked ? (
+              <div className="my-rank-card is-provisional">
+                <span className="leader-rank">—</span>
+                <Avatar name={t.me} />
+                <div className="leader-identity">
+                  <strong>{t.provisional}</strong>
+                  <span>
+                    {interpolate(t.provisionalHint, {
+                      n: Math.max(0, (data.rankedMinGames ?? 5) - data.viewerGamesPlayed),
+                    })}
+                  </span>
+                </div>
+                <span className="leader-rating">{Math.round(data.viewerRating)}</span>
               </div>
             ) : null}
           </>
