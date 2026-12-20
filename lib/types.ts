@@ -72,6 +72,20 @@ export type LobbySummary = {
   createdAt: string;
 };
 
+export type ChatChannel = "public" | "mafia";
+
+export type ChatMessageView = {
+  id: string;
+  channel: ChatChannel;
+  senderId: string;
+  senderName: string;
+  isBot?: boolean;
+  text: string;
+  round: number;
+  phase: GamePhase;
+  at: string;
+};
+
 export type LobbyView = LobbySummary & {
   players: SeatView[];
   me: {
@@ -87,6 +101,8 @@ export type LobbyView = LobbySummary & {
   investigation: InvestigationView | null;
   events: GameEventView[];
   winner: GameWinner | null;
+  /** Chat messages visible to the requesting player (mafia channel filtered server-side). */
+  chat: ChatMessageView[];
   /** unchanged responses let the client skip re-rendering */
   version: number;
   /**
@@ -191,4 +207,5 @@ export type LobbyState = {
   votes: Record<string, string>;
   phaseStartedAt?: string;
   investigations: Record<string, InvestigationView>;
+  chat?: ChatMessageView[];
 };

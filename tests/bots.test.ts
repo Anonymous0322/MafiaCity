@@ -5,6 +5,7 @@ import {
   botThinkDelayMs,
   chooseBotDayVote,
   chooseBotNightAction,
+  generateBotChatLine,
   isBotTelegramId,
 } from "@/lib/game/bots";
 import type { GamePlayer } from "@/lib/types";
@@ -32,11 +33,32 @@ test("BOT_PERSONAS has unique negative telegram ids and unique usernames", () =>
   }
 });
 
-test("botThinkDelayMs is deterministic and within 2000-5500ms", () => {
+test("botThinkDelayMs is deterministic and within 4500-9000ms", () => {
   const a = botThinkDelayMs("lobby-1", 1, "night", "bot-1");
   const b = botThinkDelayMs("lobby-1", 1, "night", "bot-1");
   assert.equal(a, b);
-  assert.ok(a >= 2000 && a <= 5500, `delay out of range: ${a}`);
+  assert.ok(a >= 4500 && a <= 9000, `delay out of range: ${a}`);
+});
+
+test("generateBotChatLine returns natural lines for mafia night and day discussion", () => {
+  const bot = mkPlayer("b1", "mafia");
+  const mafiaLine = generateBotChatLine({
+    bot,
+    phase: "night",
+    channel: "mafia",
+    targetName: "Ali",
+    rng: () => 0,
+  });
+  assert.ok(mafiaLine && mafiaLine.includes("Ali"));
+
+  const detLine = generateBotChatLine({
+    bot: mkPlayer("d1", "detective"),
+    phase: "day",
+    channel: "public",
+    targetName: "Vali",
+    isConfirmedMafia: true,
+  });
+  assert.ok(detLine && detLine.includes("Vali"));
 });
 
 test("mafia bot coordinates with ally vote and never targets allies or dead players", () => {

@@ -9,8 +9,8 @@ export const RULES = {
   /** Minimum seats required before the host can start a match. */
   minPlayers: 5,
   maxPlayers: 20,
-  nightSeconds: 45,
-  daySeconds: 60,
+  nightSeconds: 50,
+  daySeconds: 75,
   /** Preserved from the original ruleset. */
   mafiaFor(count: number): number {
     if (count >= 10) return 3;

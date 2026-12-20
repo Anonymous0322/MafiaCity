@@ -1,5 +1,7 @@
 import { getSupabase, getDbConfig, isDatabaseConfigured } from "@/lib/db/client";
 import type {
+  ChatChannel,
+  ChatMessageView,
   GameEventView,
   GamePhase,
   GamePlayer,
@@ -37,6 +39,7 @@ import {
   botThinkDelayMs,
   chooseBotDayVote,
   chooseBotNightAction,
+  generateBotChatLine,
   isBotTelegramId,
 } from "@/lib/game/bots";
 
@@ -795,6 +798,11 @@ export async function presentLobby(lobby: LobbyRow, viewerId: string): Promise<L
     ratingAfter = row?.rating_after ?? null;
   }
 
+  const allChat = Array.isArray(state.chat) ? state.chat : [];
+  const chat = allChat.filter(
+    (msg) => msg.channel === "public" || viewerRole === "mafia" || revealAll,
+  );
+
   return {
     ...summarise(lobby, players, seats.length),
     players: seats,
@@ -814,6 +822,7 @@ export async function presentLobby(lobby: LobbyRow, viewerId: string): Promise<L
     investigation,
     events,
     winner: lobby.winner ?? null,
+    chat,
     phaseStartedAt,
     phaseSeconds,
     phaseEndsAt,
@@ -1222,6 +1231,8 @@ async function syncAliveFlags(members: MemberRow[], enginePlayers: GamePlayer[])
 }
 
 async function resetPhase(lobbyId: string, phase: "night" | "day", round: number): Promise<void> {
+  const existing = await getLobbyById(lobbyId);
+  const existingChat = Array.isArray(existing?.state?.chat) ? existing.state.chat : [];
   await db()
     .from("mc_lobbies")
     .update({
@@ -1232,12 +1243,60 @@ async function resetPhase(lobbyId: string, phase: "night" | "day", round: number
         nightActions: { mafiaVotes: {} },
         votes: {},
         phaseStartedAt: new Date().toISOString(),
+        chat: existingChat.slice(-MAX_CHAT_MESSAGES),
       } as unknown as Record<string, unknown>,
     })
     .eq("id", lobbyId)
     .then(({ error }) => {
       if (error) throw translatePgError(error);
     });
+}
+
+const MAX_CHAT_MESSAGES = 60;
+
+/**
+ * Sends a chat message to either the public town chat or the secret mafia chat.
+ * Mafia messages are strictly restricted to mafia members on both write and read.
+ */
+export async function sendChatMessage(
+  lobbyRef: string,
+  playerId: string,
+  input: { channel: ChatChannel; text: string },
+): Promise<LobbyView> {
+  const lobby = await resolveLobby(lobbyRef);
+  const members = await getMembers(lobby.id);
+  const me = members.find((m) => m.player_id === playerId);
+  if (!me) throw new AppError("not_member", "not_member", 403);
+
+  const players = await getPlayersByIds([playerId]);
+  const sender = players.get(playerId);
+  const text = input.text.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 240);
+  if (!text) throw new AppError("invalid", "invalid_body", 400);
+
+  if (input.channel === "mafia" && me.role !== "mafia") {
+    throw new AppError("forbidden", "forbidden", 403);
+  }
+  if (lobby.status === "playing" && !me.is_alive) {
+    throw new AppError("dead", "not_alive", 403);
+  }
+
+  const state: LobbyState = { ...(lobby.state ?? EMPTY_STATE) };
+  const existing = Array.isArray(state.chat) ? state.chat : [];
+  const message: ChatMessageView = {
+    id: globalThis.crypto.randomUUID(),
+    channel: input.channel,
+    senderId: playerId,
+    senderName: sender?.display_name ?? "Player",
+    ...(sender && isBotTelegramId(sender.telegram_id) ? { isBot: true } : {}),
+    text,
+    round: lobby.round_number,
+    phase: lobby.phase,
+    at: new Date().toISOString(),
+  };
+
+  state.chat = [...existing, message].slice(-MAX_CHAT_MESSAGES);
+  await persistState(lobby.id, state);
+  return presentLobby((await getLobbyById(lobby.id)) ?? lobby, playerId);
 }
 
 async function finishGame(
@@ -1685,6 +1744,29 @@ export async function runPendingBotTurns(lobby: LobbyRow, now = Date.now()): Pro
       if (!targetId) continue;
 
       try {
+        // Mafia bots occasionally coordinate in the secret mafia chat before acting.
+        if (botPlayer.role === "mafia") {
+          const existingChat = Array.isArray(liveState.chat) ? liveState.chat : [];
+          const alreadySpoke = existingChat.some(
+            (m) =>
+              m.channel === "mafia" &&
+              m.senderId === botPlayer.id &&
+              m.round === live.round_number &&
+              m.phase === "night",
+          );
+          if (!alreadySpoke && Math.random() < 0.7) {
+            const targetName = players.get(targetId)?.display_name;
+            const line = generateBotChatLine({
+              bot: botPlayer,
+              phase: "night",
+              channel: "mafia",
+              targetName,
+            });
+            if (line) {
+              await sendChatMessage(live.id, botPlayer.id, { channel: "mafia", text: line });
+            }
+          }
+        }
         await submitGameAction(live.id, botPlayer.id, { action: "night", targetId });
         acted = true;
       } catch {
@@ -1693,7 +1775,7 @@ export async function runPendingBotTurns(lobby: LobbyRow, now = Date.now()): Pro
     } else if (live.phase === "day") {
       if (liveVotes[botPlayer.id]) continue;
 
-      let investigations = undefined;
+      let investigations: Array<{ playerId: string; playerName: string; isMafia: boolean; round: number }> | undefined = undefined;
       if (botPlayer.role === "detective" && gameId) {
         const rows = await getAllInvestigationsForDetective(gameId, botPlayer.id);
         investigations = rows.map((row) => ({
@@ -1710,6 +1792,30 @@ export async function runPendingBotTurns(lobby: LobbyRow, now = Date.now()): Pro
       if (!targetId) continue;
 
       try {
+        const existingChat = Array.isArray(liveState.chat) ? liveState.chat : [];
+        const alreadySpoke = existingChat.some(
+          (m) =>
+            m.channel === "public" &&
+            m.senderId === botPlayer.id &&
+            m.round === live.round_number &&
+            m.phase === "day",
+        );
+        const isConfirmedMafia =
+          botPlayer.role === "detective" &&
+          Boolean(investigations?.some((inv) => inv.playerId === targetId && inv.isMafia));
+        if (!alreadySpoke && (isConfirmedMafia || Math.random() < 0.65)) {
+          const targetName = players.get(targetId)?.display_name;
+          const line = generateBotChatLine({
+            bot: botPlayer,
+            phase: "day",
+            channel: "public",
+            targetName,
+            isConfirmedMafia,
+          });
+          if (line) {
+            await sendChatMessage(live.id, botPlayer.id, { channel: "public", text: line });
+          }
+        }
         await submitGameAction(live.id, botPlayer.id, { action: "vote", targetId });
         acted = true;
       } catch {

@@ -61,8 +61,8 @@ export function botThinkDelayMs(
   botId: string,
 ): number {
   const r = stableHash01(`${lobbyId}:${round}:${phase}:${botId}`);
-  // 2.0s – 5.5s thinking window so testing feels snappy AND alive.
-  return Math.round(2000 + r * 3500);
+  // 4.5s – 9.0s thinking window so games don't rush and players have time to chat.
+  return Math.round(4500 + r * 4500);
 }
 
 function pickRandom<T>(items: T[], rng: () => number = Math.random): T | null {
@@ -216,4 +216,52 @@ function pickWeightedByVotes(
   }
 
   return pickRandom(pool, rng)?.id ?? null;
+}
+
+/**
+ * Generates a short, natural human-like chat line for an AI bot so the table
+ * feels alive during day discussions and secret mafia night coordination.
+ */
+export function generateBotChatLine(input: {
+  bot: GamePlayer;
+  phase: GamePhase;
+  targetName?: string;
+  channel: "public" | "mafia";
+  isConfirmedMafia?: boolean;
+  rng?: () => number;
+}): string | null {
+  const rng = input.rng ?? Math.random;
+  const name = input.targetName;
+
+  if (input.channel === "mafia" && input.phase === "night") {
+    const lines = name
+      ? [
+          `Keling, bu tunda ${name} ni tanlaymiz.`,
+          `${name} xavfli ko‘rinyapti, shunga uramiz.`,
+          `Menimcha ${name} yaxshi nishon.`,
+        ]
+      : ["Jim yuramiz, kunduzi shubha uyg‘otmaylik."];
+    return pickRandom(lines, rng);
+  }
+
+  if (input.channel === "public" && input.phase === "day") {
+    if (input.isConfirmedMafia && name) {
+      return `Menda dalil bor! ${name} — mafiya, ovoz bering!`;
+    }
+    const lines = name
+      ? [
+          `${name} biroz shubhali tuyulyapti…`,
+          `Kimda fikr bor? Men ${name} ni tekshirgan bo‘lardim.`,
+          `Hozircha ${name} ga ovoz beryapman.`,
+          `Shoshilmaylik, lekin ${name} menga yoqmayapti.`,
+        ]
+      : [
+          "Men oddiy fuqaro, mafiyani topishimiz kerak.",
+          "Kimdir biror narsa sezdima?",
+          "Ehtiyotkorlik bilan ovoz beraylik.",
+        ];
+    return pickRandom(lines, rng);
+  }
+
+  return null;
 }

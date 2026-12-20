@@ -20,6 +20,7 @@ import {
   presentLobbySummaries,
   resolveLobby,
   runPendingBotTurns,
+  sendChatMessage,
   startLobbyGame,
   submitGameAction,
   touchPresence,
@@ -41,6 +42,12 @@ const actionSchema = z.discriminatedUnion("action", [
     action: z.literal("add_bots"),
     lobbyId: z.string().uuid(),
     count: z.number().int().min(1).max(15).optional(),
+  }),
+  z.object({
+    action: z.literal("chat"),
+    lobbyId: z.string().uuid(),
+    channel: z.enum(["public", "mafia"]),
+    text: z.string().trim().min(1).max(240),
   }),
   z.object({
     action: z.enum(["night", "vote"]),
@@ -187,6 +194,14 @@ export async function POST(request: NextRequest) {
         const view = await presentLobby(lobby, playerId);
         void publishLobbyChange(lobby.id, view.version, "bots_added");
         return NextResponse.json({ success: true, lobby: view, addedCount });
+      }
+      case "chat": {
+        const view = await sendChatMessage(input.lobbyId, playerId, {
+          channel: input.channel,
+          text: input.text,
+        });
+        void publishLobbyChange(view.id, view.version, "chat");
+        return NextResponse.json({ success: true, lobby: view });
       }
       case "start": {
         const lobby = await startLobbyGame(input.lobbyId, playerId);

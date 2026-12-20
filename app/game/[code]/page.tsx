@@ -41,6 +41,7 @@ import {
   momentKindFor,
   useMomentEvent,
 } from "@/components/game-moment";
+import { GameChat } from "@/components/game-chat";
 import { interpolate, roleLabel } from "@/lib/i18n";
 import { translateEvent, PHASE_TAG } from "@/lib/game/events";
 import { RULES } from "@/lib/game/constants";
@@ -201,6 +202,7 @@ export default function GamePage({ params }: { params: Promise<{ code: string }>
               onToggleLog={() => setShowLog((value) => !value)}
               onOpenHelp={() => setShowHelp(true)}
               onAct={(id) => void act(id)}
+              onLobbyUpdate={applyLobby}
               onExit={() => void exit()}
             />
             <MatchDramas lobby={lobby} />
@@ -260,6 +262,7 @@ function GameBoard({
   onToggleLog,
   onOpenHelp,
   onAct,
+  onLobbyUpdate,
   onExit,
 }: {
   lobby: LobbyView;
@@ -271,6 +274,7 @@ function GameBoard({
   onToggleLog: () => void;
   onOpenHelp: () => void;
   onAct: (targetId: string) => void;
+  onLobbyUpdate: (next: LobbyView) => void;
   onExit: () => void;
 }) {
   const { t, language, buzz } = useApp();
@@ -400,6 +404,74 @@ function GameBoard({
         </div>
       </div>
 
+      {/* ---------------- dead-simple action box RIGHT at the top ---------------- */}
+      {canAct ? (
+        <section className="action-box action-box-primary">
+          <div className="action-step-banner">
+            <span className="guide-pulse" aria-hidden="true" />
+            <strong>{t.stepTapNow}</strong>
+          </div>
+          <p className="action-label">
+            {lobby.phase === "day"
+              ? t.taskDayVote
+              : myRole === "mafia"
+                ? t.taskMafiaNight
+                : myRole === "doctor"
+                  ? t.taskDoctorNight
+                  : t.taskDetectiveNight}
+          </p>
+          <div className="target-list">
+            {targets.map((seat) => {
+              const verb =
+                lobby.phase === "day"
+                  ? t.verbVote
+                  : myRole === "mafia"
+                    ? t.verbEliminate
+                    : myRole === "doctor"
+                      ? t.verbSave
+                      : t.verbCheck;
+              return (
+                <button
+                  type="button"
+                  key={seat.id}
+                  className={`target-button${selected === seat.id ? " is-selected" : ""}`}
+                  disabled={busy}
+                  onClick={() => {
+                    buzz("select");
+                    onAct(seat.id);
+                  }}
+                >
+                  <Avatar name={seat.name} avatar={seat.avatar} size="small" />
+                  <span className="target-name">
+                    {seat.name}
+                    {seat.isBot ? <span className="ai-badge">{t.aiBadge}</span> : null}
+                  </span>
+                  <span className="target-verb">{verb}</span>
+                  <ChevronRight size={15} />
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      ) : lobby.me.actionDone && lobby.me.alive && !finished && !cancelled ? (
+        <div className="waiting-action waiting-action-calm">
+          <Check size={18} />
+          <span>
+            {lobby.phase === "night" && myRole === "citizen" ? t.stepSleepCalm : t.stepWaitCalm}
+          </span>
+          <span className="waiting-dots" aria-hidden="true">
+            <i />
+            <i />
+            <i />
+          </span>
+        </div>
+      ) : null}
+
+      {/* ---------------- live public & secret mafia chat ---------------- */}
+      {inPlay || finished ? (
+        <GameChat lobby={lobby} viewerId={viewerId} onLobbyUpdate={onLobbyUpdate} />
+      ) : null}
+
       {/* ---------------- own role ---------------- */}
       {myRole && !cancelled ? (
         // `key` replays the reveal animation whenever the round changes
@@ -440,47 +512,6 @@ function GameBoard({
       {!lobby.me.alive && !finished && !cancelled ? (
         <div className="spectator-note">
           <Skull size={15} /> {t.youDied} · {t.spectating}
-        </div>
-      ) : null}
-
-      {/* ---------------- action area ---------------- */}
-      {canAct ? (
-        <section className="action-box">
-          <p className="action-label">
-            {lobby.phase === "night" ? t.choose : t.chooseVote}
-          </p>
-          <div className="target-list">
-            {targets.map((seat) => (
-              <button
-                type="button"
-                key={seat.id}
-                className={`target-button${selected === seat.id ? " is-selected" : ""}`}
-                disabled={busy}
-                onClick={() => {
-                  buzz("select");
-                  onAct(seat.id);
-                }}
-              >
-                <Avatar name={seat.name} avatar={seat.avatar} size="small" />
-                <span className="target-name">
-                  {seat.name}
-                  {seat.isBot ? <span className="ai-badge">{t.aiBadge}</span> : null}
-                </span>
-                {seat.host ? <Crown size={12} className="target-crown" /> : null}
-                <ChevronRight size={15} />
-              </button>
-            ))}
-          </div>
-        </section>
-      ) : lobby.me.actionDone && !finished && !cancelled ? (
-        <div className="waiting-action">
-          <Check size={17} />
-          <span>{t.waitingOthers}</span>
-          <span className="waiting-dots" aria-hidden="true">
-            <i />
-            <i />
-            <i />
-          </span>
         </div>
       ) : null}
 
