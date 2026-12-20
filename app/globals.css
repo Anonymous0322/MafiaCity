@@ -2258,15 +2258,16 @@ button:disabled {
 
 .moment-skip {
   position: absolute;
-  top: 16px;
+  top: max(68px, calc(var(--safe-top) + 56px));
   right: 16px;
   display: grid;
   place-items: center;
-  width: 30px;
-  height: 30px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  width: 34px;
+  height: 34px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(20, 18, 25, 0.72);
+  backdrop-filter: blur(8px);
   color: rgba(255, 255, 255, 0.7);
 }
 
@@ -4062,4 +4063,104 @@ button:disabled {
   color: #b7d9ff;
   background: rgba(92, 168, 246, 0.18);
   border: 1px solid rgba(92, 168, 246, 0.38);
+}
+
+/* Moment overlay auto-dismiss progress bar */
+@keyframes mc-moment-drain {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}
+
+.moment-progress {
+  position: absolute;
+  bottom: max(28px, calc(var(--safe-bottom) + 18px));
+  left: 50%;
+  width: min(72vw, 260px);
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+  transform: translateX(-50%);
+}
+
+.moment-progress i {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--gold), var(--gold-light));
+  transform-origin: left center;
+  animation-name: mc-moment-drain;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+
+/* In-game quick help controls & modal */
+.game-status-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.help-chip-button {
+  border-color: rgba(226, 184, 107, 0.32);
+  color: var(--gold-light);
+}
+
+.help-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+
+.help-steps li {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 11px 12px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(226, 184, 107, 0.14);
+}
+
+.help-steps strong {
+  display: block;
+  font-size: 13.5px;
+  color: var(--text);
+  margin-bottom: 2px;
+}
+
+.help-steps p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.help-step-icon {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+}
+
+.help-step-icon.is-night {
+  background: rgba(92, 168, 246, 0.16);
+  color: #9ecbff;
+}
+
+.help-step-icon.is-day {
+  background: rgba(226, 184, 107, 0.18);
+  color: var(--gold-light);
+}
+
+.help-step-icon.is-win {
+  background: rgba(78, 195, 144, 0.16);
+  color: #9be8c7;
 }

@@ -6,6 +6,7 @@ import Link from "next/link";
 import {
   Check,
   ChevronRight,
+  CircleHelp,
   Crown,
   LogOut,
   Moon,
@@ -18,6 +19,7 @@ import {
   Trophy,
   UsersRound,
   Vote,
+  X,
 } from "lucide-react";
 import { useApp } from "@/app/providers";
 import {
@@ -74,6 +76,7 @@ export default function GamePage({ params }: { params: Promise<{ code: string }>
   const [leaving, setLeaving] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [showLog, setShowLog] = useState(false);
+  const [showHelp, setShowHelp] = useState(false);
   const [showRole, setShowRole] = useState(false);
   const lastPhase = useRef<string | null>(null);
   const revealedRole = useRef<string | null>(null);
@@ -196,10 +199,14 @@ export default function GamePage({ params }: { params: Promise<{ code: string }>
               selected={selected}
               showLog={showLog}
               onToggleLog={() => setShowLog((value) => !value)}
+              onOpenHelp={() => setShowHelp(true)}
               onAct={(id) => void act(id)}
               onExit={() => void exit()}
             />
             <MatchDramas lobby={lobby} />
+            {showHelp ? (
+              <QuickHelpModal onClose={() => setShowHelp(false)} />
+            ) : null}
             {showRole && lobby.me.role ? (
               <RoleReveal
                 role={lobby.me.role}
@@ -251,6 +258,7 @@ function GameBoard({
   selected,
   showLog,
   onToggleLog,
+  onOpenHelp,
   onAct,
   onExit,
 }: {
@@ -261,6 +269,7 @@ function GameBoard({
   selected: string | null;
   showLog: boolean;
   onToggleLog: () => void;
+  onOpenHelp: () => void;
   onAct: (targetId: string) => void;
   onExit: () => void;
 }) {
@@ -381,9 +390,14 @@ function GameBoard({
 
       <div className="game-status-row">
         <ConnectionBadge online={online} />
-        <button type="button" className="ghost-button" onClick={onToggleLog}>
-          <ScrollText size={14} /> {t.events} ({lobby.events.length})
-        </button>
+        <div className="game-status-actions">
+          <button type="button" className="ghost-button help-chip-button" onClick={onOpenHelp}>
+            <CircleHelp size={14} /> {t.quickHelp}
+          </button>
+          <button type="button" className="ghost-button" onClick={onToggleLog}>
+            <ScrollText size={14} /> {t.events} ({lobby.events.length})
+          </button>
+        </div>
       </div>
 
       {/* ---------------- own role ---------------- */}
@@ -561,7 +575,6 @@ function PhaseGuide({
   const night = lobby.phase === "night";
   // `getEvents` returns events ordered by `id DESC`, so index 0 is the newest.
   const newest = lobby.events[0] ?? null;
-  const actsAtNight = myRole !== undefined && myRole !== "citizen";
 
   return (
     <section className={`phase-guide guide-${night ? "night" : "day"}`}>
@@ -579,11 +592,15 @@ function PhaseGuide({
       <p className="guide-body">
         {!lobby.me.alive
           ? t.guideSpectatorBody
-          : night && !actsAtNight
-            ? t.onlyNightPlayersAct
-            : night
-              ? t.guideNightBody
-              : t.guideDayBody}
+          : night
+            ? myRole === "mafia"
+              ? t.taskMafiaNight
+              : myRole === "doctor"
+                ? t.taskDoctorNight
+                : myRole === "detective"
+                  ? t.taskDetectiveNight
+                  : t.taskCitizenNight
+            : t.taskDayVote}
       </p>
 
       {canAct ? (
@@ -613,6 +630,59 @@ function PhaseGuide({
         </div>
       ) : null}
     </section>
+  );
+}
+
+function QuickHelpModal({ onClose }: { onClose: () => void }) {
+  const { t } = useApp();
+  return (
+    <div
+      className="modal-backdrop"
+      role="presentation"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <section className="create-modal help-modal" role="dialog" aria-modal="true" aria-labelledby="help-heading">
+        <div className="modal-heading">
+          <div>
+            <p className="eyebrow">{t.title}</p>
+            <h2 id="help-heading">{t.quickHelp}</h2>
+          </div>
+          <button type="button" className="icon-button" onClick={onClose} aria-label={t.close}>
+            <X size={18} />
+          </button>
+        </div>
+
+        <ol className="help-steps">
+          <li>
+            <span className="help-step-icon is-night"><Moon size={16} /></span>
+            <div>
+              <strong>{t.step1Title}</strong>
+              <p>{t.step1Body}</p>
+            </div>
+          </li>
+          <li>
+            <span className="help-step-icon is-day"><Sun size={16} /></span>
+            <div>
+              <strong>{t.step2Title}</strong>
+              <p>{t.step2Body}</p>
+            </div>
+          </li>
+          <li>
+            <span className="help-step-icon is-win"><Trophy size={16} /></span>
+            <div>
+              <strong>{t.step3Title}</strong>
+              <p>{t.step3Body}</p>
+            </div>
+          </li>
+        </ol>
+
+        <button type="button" className="primary-button full-button" onClick={onClose}>
+          {t.gotIt}
+        </button>
+      </section>
+    </div>
   );
 }
 

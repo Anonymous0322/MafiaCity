@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { HeartPulse, Moon, Scale, Skull, Sparkles, Sun, Trophy, X } from "lucide-react";
 import type { GameEventView, GameRole, GameWinner } from "@/lib/types";
 
@@ -34,14 +34,14 @@ export function momentKindFor(event: GameEventView): MomentKind | null {
   return MOMENT_FOR_KEY[event.key] ?? null;
 }
 
-/** How long each beat stays on screen. */
+/** How long each beat stays on screen (auto-dismisses without needing X). */
 const DURATION: Record<MomentKind, number> = {
-  elimination: 3600,
-  saved: 3200,
-  standoff: 2600,
-  phase: 2200,
-  result: 4200,
-  reveal: 3800,
+  elimination: 3000,
+  saved: 3000,
+  standoff: 3000,
+  phase: 3000,
+  result: 3500,
+  reveal: 3000,
 };
 
 export function GameMoment({
@@ -54,18 +54,31 @@ export function GameMoment({
   onDone: () => void;
 }) {
   const kind = momentKindFor(event);
+  // Keep latest callback in a ref so parent re-renders / polling ticks never
+  // restart the auto-dismiss timer.
+  const onDoneRef = useRef(onDone);
+  useEffect(() => {
+    onDoneRef.current = onDone;
+  }, [onDone]);
+
   useEffect(() => {
     if (!kind) return;
-    const timer = window.setTimeout(onDone, DURATION[kind]);
+    const timer = window.setTimeout(() => onDoneRef.current(), DURATION[kind]);
     return () => window.clearTimeout(timer);
-  }, [kind, event.id, onDone]);
+  }, [kind, event.id]);
 
   if (!kind) return null;
   const phase = event.phase === "night" ? "night" : "day";
   const victim = typeof event.params.player === "string" ? event.params.player : undefined;
+  const durationMs = DURATION[kind];
 
   return (
-    <div className={`moment moment-${kind} moment-${phase}`} role="status" aria-live="polite">
+    <div
+      className={`moment moment-${kind} moment-${phase}`}
+      role="status"
+      aria-live="polite"
+      onClick={() => onDoneRef.current()}
+    >
       <span className="moment-veil" aria-hidden="true" />
       <div className="moment-stage" aria-hidden="true">
         {kind === "elimination" ? <HangingRig name={victim} /> : null}
@@ -84,8 +97,19 @@ export function GameMoment({
         <span className="moment-round">{event.round}</span>
         <span className="moment-text">{caption}</span>
       </p>
-      <button type="button" className="moment-skip" onClick={onDone} aria-label="Skip">
-        <X size={13} />
+      <span className="moment-progress" aria-hidden="true">
+        <i key={event.id} style={{ animationDuration: `${durationMs}ms` }} />
+      </span>
+      <button
+        type="button"
+        className="moment-skip"
+        onClick={(e) => {
+          e.stopPropagation();
+          onDoneRef.current();
+        }}
+        aria-label="Skip"
+      >
+        <X size={14} />
       </button>
     </div>
   );
@@ -178,13 +202,18 @@ export function RoleReveal({
   skipLabel: string;
   onDone: () => void;
 }) {
+  const onDoneRef = useRef(onDone);
   useEffect(() => {
-    const timer = window.setTimeout(onDone, DURATION.reveal);
+    onDoneRef.current = onDone;
+  }, [onDone]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => onDoneRef.current(), DURATION.reveal);
     return () => window.clearTimeout(timer);
-  }, [role, onDone]);
+  }, [role]);
 
   return (
-    <div className={`role-reveal role-reveal-${role}`}>
+    <div className={`role-reveal role-reveal-${role}`} onClick={() => onDoneRef.current()}>
       <span className="reveal-sweep" aria-hidden="true" />
       <div className="reveal-body">
         <span className="reveal-orb">
@@ -257,6 +286,7 @@ export function useMomentEvent(events: GameEventView[]) {
     }
   }
 
+  const clear = useCallback(() => setActiveId(null), []);
   const moment = activeId !== null ? events.find((event) => event.id === activeId) ?? null : null;
-  return { moment, clear: () => setActiveId(null) };
+  return { moment, clear };
 }
