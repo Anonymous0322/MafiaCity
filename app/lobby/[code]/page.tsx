@@ -3,7 +3,7 @@
 import { use, useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { Check, Crown, LogOut, Moon, Sparkles, Timer, UsersRound } from "lucide-react";
+import { Bot, Check, Crown, LogOut, Moon, Sparkles, Timer, UsersRound } from "lucide-react";
 import { useApp } from "@/app/providers";
 import {
   Avatar,
@@ -29,7 +29,7 @@ export default function LobbyPage({ params }: { params: Promise<{ code: string }
   const { t, profile, buzz, setNotice, failWith, errorText, setLobby } = useApp();
   const [busy, setBusy] = useState(false);
   const [leaving, setLeaving] = useState(false);
-  const { lobby, loading, error, online, refresh } = useLobby(code);
+  const { lobby, loading, error, online, refresh, applyLobby } = useLobby(code);
 
   useEffect(() => {
     setLobby(lobby);
@@ -67,6 +67,32 @@ export default function LobbyPage({ params }: { params: Promise<{ code: string }
     await refresh();
     router.replace(`/game/${lobby.code}`);
   }, [lobby, buzz, setNotice, failWith, refresh, router, t.starting]);
+
+  const addBots = useCallback(
+    async (count?: number) => {
+      if (!lobby) return;
+      setBusy(true);
+      const result = await postLobbyAction<{ lobby?: LobbyView; addedCount?: number }>({
+        action: "add_bots",
+        lobbyId: lobby.id,
+        ...(count !== undefined ? { count } : {}),
+      });
+      setBusy(false);
+      if (!result.ok) {
+        buzz("error");
+        failWith(result.error, result.code);
+        return;
+      }
+      buzz("success");
+      if (result.data.lobby) {
+        applyLobby(result.data.lobby);
+      } else {
+        await refresh();
+      }
+      setNotice(interpolate(t.botsAdded, { n: result.data.addedCount ?? count ?? 1 }));
+    },
+    [lobby, buzz, failWith, applyLobby, refresh, setNotice, t.botsAdded],
+  );
 
   const leave = useCallback(async () => {
     if (!lobby) return;
@@ -109,6 +135,7 @@ export default function LobbyPage({ params }: { params: Promise<{ code: string }
             busy={busy || leaving}
             viewerId={profile?.id ?? ""}
             onStart={() => void start()}
+            onAddBots={(count) => void addBots(count)}
             onLeave={() => void leave()}
           />
         )}
@@ -123,6 +150,7 @@ function LobbyRoom({
   busy,
   viewerId,
   onStart,
+  onAddBots,
   onLeave,
 }: {
   lobby: LobbyView;
@@ -130,6 +158,7 @@ function LobbyRoom({
   busy: boolean;
   viewerId: string;
   onStart: () => void;
+  onAddBots: (count?: number) => void;
   onLeave: () => void;
 }) {
   const { t, buzz } = useApp();
@@ -185,6 +214,7 @@ function LobbyRoom({
               <div className="seat-info">
                 <span className="seat-name" title={player.name}>
                   {player.name}
+                  {player.isBot ? <span className="ai-badge">{t.aiBadge}</span> : null}
                   {player.host ? <Crown size={11} className="seat-crown" /> : null}
                 </span>
                 <span className="seat-meta">
@@ -208,6 +238,34 @@ function LobbyRoom({
         </p>
 
         <div className="room-footer">
+          {isHost && seatsLeft > 0 ? (
+            <div className="bot-actions-row">
+              {!ready ? (
+                <button
+                  type="button"
+                  className="ghost-button bot-button"
+                  disabled={busy}
+                  onClick={() => {
+                    buzz("light");
+                    onAddBots(undefined);
+                  }}
+                >
+                  <Bot size={15} /> {t.fillBots} ({Math.min(seatsLeft, lobby.minPlayers - lobby.playerCount)})
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="ghost-button bot-button"
+                disabled={busy}
+                onClick={() => {
+                  buzz("light");
+                  onAddBots(1);
+                }}
+              >
+                <Bot size={15} /> {t.addBot}
+              </button>
+            </div>
+          ) : null}
           {isHost ? (
             <button
               type="button"

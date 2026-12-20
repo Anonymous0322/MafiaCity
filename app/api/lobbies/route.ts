@@ -2,7 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { errorResponse, requirePlayerId } from "@/lib/api/auth";
 import {
+  addBotsToLobby,
   AppError,
+  cancelIfOnlyBotsRemain,
   createLobby,
   enforcePhaseDeadline,
   expireStaleLobbies,
@@ -17,6 +19,7 @@ import {
   presentLobby,
   presentLobbySummaries,
   resolveLobby,
+  runPendingBotTurns,
   startLobbyGame,
   submitGameAction,
   touchPresence,
@@ -34,6 +37,11 @@ const actionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("join"), reference: z.string().trim().min(3).max(40) }),
   z.object({ action: z.literal("leave"), lobbyId: z.string().uuid() }),
   z.object({ action: z.literal("start"), lobbyId: z.string().uuid() }),
+  z.object({
+    action: z.literal("add_bots"),
+    lobbyId: z.string().uuid(),
+    count: z.number().int().min(1).max(15).optional(),
+  }),
   z.object({
     action: z.enum(["night", "vote"]),
     lobbyId: z.string().uuid(),
@@ -64,16 +72,24 @@ export async function GET(request: NextRequest) {
     if (lobbyId) {
       // the client may pass either the room code or the uuid
       const lobby = await resolveLobby(lobbyId);
+      // Advance any AI bots whose thinking window has elapsed.
+      const botsChanged = await runPendingBotTurns(lobby);
+      const afterBots = botsChanged ? (await getLobbyById(lobby.id)) ?? lobby : lobby;
       // A phase that has outlived its window is force-resolved on read, so an
       // abandoned table always makes progress.
-      const changed = await enforcePhaseDeadline(lobby);
-      const current = changed ? await getLobbyById(lobby.id) ?? lobby : lobby;
+      const deadlineChanged = await enforcePhaseDeadline(afterBots);
+      const changed = botsChanged || deadlineChanged;
+      const current = deadlineChanged ? (await getLobbyById(lobby.id)) ?? afterBots : afterBots;
 
       // Fast-path 304 before running the multi-table projection queries.
       const since = Number(params.get("since"));
       const currentVersion = Number(current.version);
       if (!changed && Number.isFinite(since) && Number.isFinite(currentVersion) && since === currentVersion) {
         return new NextResponse(null, { status: 304 });
+      }
+
+      if (botsChanged) {
+        void publishLobbyChange(current.id, currentVersion, "bot");
       }
 
       const view = await presentLobby(current, playerId);
@@ -160,8 +176,17 @@ export async function POST(request: NextRequest) {
       case "leave": {
         const before = await getLobbyById(input.lobbyId);
         await leaveLobby(input.lobbyId, playerId);
-        if (before) void publishLobbyChange(before.id, Date.now(), "left");
+        if (before) {
+          await cancelIfOnlyBotsRemain(before.id);
+          void publishLobbyChange(before.id, Date.now(), "left");
+        }
         return NextResponse.json({ success: true });
+      }
+      case "add_bots": {
+        const { lobby, addedCount } = await addBotsToLobby(input.lobbyId, playerId, input.count);
+        const view = await presentLobby(lobby, playerId);
+        void publishLobbyChange(lobby.id, view.version, "bots_added");
+        return NextResponse.json({ success: true, lobby: view, addedCount });
       }
       case "start": {
         const lobby = await startLobbyGame(input.lobbyId, playerId);

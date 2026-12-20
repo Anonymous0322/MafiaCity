@@ -448,7 +448,10 @@ function GameBoard({
                 }}
               >
                 <Avatar name={seat.name} avatar={seat.avatar} size="small" />
-                <span className="target-name">{seat.name}</span>
+                <span className="target-name">
+                  {seat.name}
+                  {seat.isBot ? <span className="ai-badge">{t.aiBadge}</span> : null}
+                </span>
                 {seat.host ? <Crown size={12} className="target-crown" /> : null}
                 <ChevronRight size={15} />
               </button>
@@ -675,6 +678,7 @@ function PlayerRow({
       <Avatar name={seat.name} avatar={seat.avatar} size="small" />
       <span className="player-name" title={seat.name}>
         {seat.name}
+        {seat.isBot ? <span className="ai-badge">{t.aiBadge}</span> : null}
         {seat.host ? <Crown size={11} className="player-crown" /> : null}
         {isMe ? <em className="player-you">{t.me}</em> : null}
       </span>

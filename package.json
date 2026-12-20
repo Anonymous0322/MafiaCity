@@ -11,7 +11,7 @@
     "start": "next start",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test --test-reporter=spec tests/game-engine.test.ts tests/telegram-auth.test.ts tests/i18n.test.ts tests/security.test.ts tests/statistics.test.ts",
+    "test": "tsx --test --test-reporter=spec tests/game-engine.test.ts tests/telegram-auth.test.ts tests/i18n.test.ts tests/security.test.ts tests/statistics.test.ts tests/bots.test.ts",
     "test:e2e": "node tests/e2e.mjs",
     "test:layout": "node tests/layout.mjs",
     "db:migrate": "node scripts/migrate.mjs",

@@ -11,6 +11,7 @@ export type PublicPlayer = {
   name: string;
   username: string;
   avatar: string | null;
+  isBot?: boolean;
 };
 
 /**

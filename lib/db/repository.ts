@@ -32,6 +32,13 @@ import {
   validateNightTarget,
   validateVote,
 } from "@/lib/game/rules";
+import {
+  BOT_PERSONAS,
+  botThinkDelayMs,
+  chooseBotDayVote,
+  chooseBotNightAction,
+  isBotTelegramId,
+} from "@/lib/game/bots";
 
 /* -------------------------------------------------------------------------- */
 /* Row shapes                                                                 */
@@ -225,6 +232,7 @@ export function toPublicPlayer(row: PlayerRow): PublicPlayer {
     name: row.display_name,
     username: row.username ?? "",
     avatar: row.photo_url ?? null,
+    ...(isBotTelegramId(row.telegram_id) ? { isBot: true } : {}),
   };
 }
 
@@ -561,6 +569,7 @@ const PRESENCE_WINDOW_MS = 45_000;
 
 export function isOnline(row: PlayerRow | undefined): boolean {
   if (!row) return false;
+  if (isBotTelegramId(row.telegram_id)) return true;
   return Date.now() - new Date(row.last_seen_at).getTime() < PRESENCE_WINDOW_MS;
 }
 
@@ -698,6 +707,7 @@ export async function presentLobby(lobby: LobbyRow, viewerId: string): Promise<L
       alive: member.is_alive,
       host: member.player_id === lobby.host_id,
       connected: isOnline(row),
+      ...(row && isBotTelegramId(row.telegram_id) ? { isBot: true } : {}),
     };
     if (revealAll && member.role) seat.role = member.role;
     return seat;
@@ -1504,6 +1514,211 @@ export async function checkDatabase(): Promise<DatabaseHealth> {
       detail: error instanceof Error ? error.message : "unknown",
     };
   }
+}
+
+export async function getAllInvestigationsForDetective(
+  gameId: string,
+  detectiveId: string,
+): Promise<InvestigationRow[]> {
+  const { data, error } = await db()
+    .from("mc_investigations")
+    .select("detective_id, target_id, is_mafia, round_number")
+    .eq("game_id", gameId)
+    .eq("detective_id", detectiveId)
+    .order("round_number", { ascending: true });
+  if (error) throw translatePgError(error);
+  return (data ?? []) as InvestigationRow[];
+}
+
+/**
+ * Adds smart AI bot seats to a waiting lobby (host-only).
+ * When `count` is omitted, fills up to `minPlayers` (or +1 if already at min).
+ */
+export async function addBotsToLobby(
+  lobbyRef: string,
+  hostId: string,
+  requestedCount?: number,
+): Promise<{ lobby: LobbyRow; addedCount: number }> {
+  const lobby = await resolveLobby(lobbyRef);
+  if (lobby.host_id !== hostId) {
+    throw new AppError("forbidden", "not_host", 403);
+  }
+  if (lobby.status !== "waiting" || lobby.phase !== "waiting") {
+    throw new AppError("in_progress", "lobby_in_progress", 409);
+  }
+
+  const members = await getMembers(lobby.id);
+  const seatsLeft = Math.max(0, lobby.max_players - members.length);
+  if (seatsLeft === 0) {
+    throw new AppError("full", "lobby_full", 409);
+  }
+
+  const targetCount =
+    requestedCount !== undefined
+      ? Math.min(seatsLeft, Math.max(1, requestedCount))
+      : members.length < MIN_PLAYERS
+        ? Math.min(seatsLeft, MIN_PLAYERS - members.length)
+        : 1;
+
+  const seatedPlayers = await getPlayersByIds(members.map((m) => m.player_id));
+  const usedTelegramIds = new Set(
+    [...seatedPlayers.values()].map((p) => Number(p.telegram_id)),
+  );
+  const availablePersonas = BOT_PERSONAS.filter(
+    (persona) => !usedTelegramIds.has(persona.telegramId),
+  ).slice(0, targetCount);
+
+  let addedCount = 0;
+  for (const persona of availablePersonas) {
+    const botRow = await upsertPlayer({
+      telegramId: persona.telegramId,
+      username: persona.username,
+      firstName: persona.firstName,
+      displayName: persona.displayName,
+      language: "uz",
+    });
+    await joinLobby(lobby.id, botRow.id);
+    addedCount += 1;
+  }
+
+  const updated = (await getLobbyById(lobby.id)) ?? lobby;
+  return { lobby: updated, addedCount };
+}
+
+/**
+ * If a waiting lobby only has AI bots left after a human leaves, cancel it so
+ * ghost bot-only rooms never sit open forever.
+ */
+export async function cancelIfOnlyBotsRemain(lobbyId: string): Promise<boolean> {
+  const lobby = await getLobbyById(lobbyId);
+  if (!lobby || lobby.status !== "waiting") return false;
+  const members = await getMembers(lobby.id);
+  if (members.length === 0) return false;
+  const players = await getPlayersByIds(members.map((m) => m.player_id));
+  const hasHuman = members.some((m) => {
+    const row = players.get(m.player_id);
+    return row && !isBotTelegramId(row.telegram_id);
+  });
+  if (hasHuman) return false;
+
+  await db()
+    .from("mc_lobbies")
+    .update({ status: "cancelled", phase: "finished", version: Date.now(), state: {}, finished_at: new Date().toISOString() })
+    .eq("id", lobby.id);
+  return true;
+}
+
+/**
+ * Advances any AI bots whose thinking window has elapsed in the current phase.
+ * Returns `true` if at least one bot submitted an action (which may have
+ * resolved the phase).
+ */
+export async function runPendingBotTurns(lobby: LobbyRow, now = Date.now()): Promise<boolean> {
+  if (lobby.status !== "playing") return false;
+  if (lobby.phase !== "night" && lobby.phase !== "day") return false;
+
+  const members = await getMembers(lobby.id);
+  const players = await getPlayersByIds(members.map((m) => m.player_id));
+  const botMembers = members.filter((m) => {
+    if (!m.is_alive) return false;
+    const row = players.get(m.player_id);
+    return row && isBotTelegramId(row.telegram_id);
+  });
+  if (botMembers.length === 0) return false;
+
+  const state: LobbyState = lobby.state ?? EMPTY_STATE;
+  const startedAt = state.phaseStartedAt ? Date.parse(state.phaseStartedAt) : 0;
+  const elapsed = startedAt > 0 && Number.isFinite(startedAt) ? now - startedAt : 10_000;
+
+  const gameId = await getGameId(lobby.id);
+  let acted = false;
+
+  for (const botMember of botMembers) {
+    // Re-read lobby each step in case the previous bot action finished the phase.
+    const live = await getLobbyById(lobby.id);
+    if (!live || live.status !== "playing" || live.phase !== lobby.phase || live.round_number !== lobby.round_number) {
+      break;
+    }
+
+    const liveState: LobbyState = live.state ?? EMPTY_STATE;
+    const liveNightActions = liveState.nightActions ?? { mafiaVotes: {} };
+    const liveVotes = liveState.votes ?? {};
+
+    // Respect the bot's human-like thinking delay.
+    const delay = botThinkDelayMs(live.id, live.round_number, live.phase, botMember.player_id);
+    if (elapsed < delay) continue;
+
+    const liveMembers = await getMembers(live.id);
+    const enginePlayers = toEnginePlayers(liveMembers, players);
+    const botPlayer = enginePlayers.find((p) => p.id === botMember.player_id);
+    if (!botPlayer || !botPlayer.alive) continue;
+
+    if (live.phase === "night") {
+      if (nightActionSubmitted(
+        {
+          phase: live.phase,
+          round: live.round_number,
+          nightActions: liveNightActions,
+          votes: liveVotes,
+          winner: live.winner,
+        },
+        botPlayer,
+      )) {
+        continue;
+      }
+
+      let investigations = undefined;
+      if (botPlayer.role === "detective" && gameId) {
+        const rows = await getAllInvestigationsForDetective(gameId, botPlayer.id);
+        investigations = rows.map((row) => ({
+          playerId: row.target_id,
+          playerName: players.get(row.target_id)?.display_name ?? "—",
+          isMafia: row.is_mafia,
+          round: row.round_number,
+        }));
+      }
+
+      const targetId = chooseBotNightAction(botPlayer, enginePlayers, liveNightActions, {
+        round: live.round_number,
+        investigations,
+      });
+      if (!targetId) continue;
+
+      try {
+        await submitGameAction(live.id, botPlayer.id, { action: "night", targetId });
+        acted = true;
+      } catch {
+        // Phase may have just transitioned due to a concurrent human action.
+      }
+    } else if (live.phase === "day") {
+      if (liveVotes[botPlayer.id]) continue;
+
+      let investigations = undefined;
+      if (botPlayer.role === "detective" && gameId) {
+        const rows = await getAllInvestigationsForDetective(gameId, botPlayer.id);
+        investigations = rows.map((row) => ({
+          playerId: row.target_id,
+          playerName: players.get(row.target_id)?.display_name ?? "—",
+          isMafia: row.is_mafia,
+          round: row.round_number,
+        }));
+      }
+
+      const targetId = chooseBotDayVote(botPlayer, enginePlayers, liveVotes, {
+        investigations,
+      });
+      if (!targetId) continue;
+
+      try {
+        await submitGameAction(live.id, botPlayer.id, { action: "vote", targetId });
+        acted = true;
+      } catch {
+        // Phase may have just transitioned due to a concurrent human action.
+      }
+    }
+  }
+
+  return acted;
 }
 
 export { RULES, MIN_PLAYERS, MAX_PLAYERS, isDatabaseConfigured };
